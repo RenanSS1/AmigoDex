@@ -1,0 +1,240 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Cinzel', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --hex-obsidian: #070913;
+    --hex-indigo: #0d1124;
+    --hex-surface: #131831;
+    --hex-brass: #c89b3c;
+    --hex-brass-light: #f0d78c;
+    --hex-brass-dark: #6f521c;
+    --hex-cyan: #38bdf8;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--hex-obsidian);
+    color: #f1ece1;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    overflow-x: hidden;
+    background-image:
+      radial-gradient(circle at 18% 12%, rgba(56, 189, 248, 0.06), transparent 36%),
+      radial-gradient(circle at 82% 8%, rgba(200, 155, 60, 0.07), transparent 40%),
+      linear-gradient(180deg, #070913 0%, #0a0e1e 55%, #070913 100%);
+    min-height: 100vh;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hextech Holofoil Shimmer */
+@keyframes hex-foil-shift {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+.holo-foil-epic {
+  background: linear-gradient(
+    125deg,
+    rgba(56, 189, 248, 0.22) 0%,
+    rgba(168, 85, 247, 0.24) 28%,
+    rgba(246, 226, 165, 0.28) 52%,
+    rgba(45, 212, 191, 0.22) 76%,
+    rgba(56, 189, 248, 0.22) 100%
+  );
+  background-size: 220% 220%;
+  animation: hex-foil-shift 6s ease infinite;
+  mix-blend-mode: color-dodge;
+}
+
+.holo-foil-mythic {
+  background: linear-gradient(
+    130deg,
+    rgba(246, 226, 165, 0.36) 0%,
+    rgba(245, 158, 11, 0.28) 25%,
+    rgba(192, 132, 252, 0.34) 50%,
+    rgba(56, 189, 248, 0.30) 75%,
+    rgba(246, 226, 165, 0.36) 100%
+  );
+  background-size: 240% 240%;
+  animation: hex-foil-shift 4.2s ease infinite;
+  mix-blend-mode: color-dodge;
+}
+
+.holo-foil-rare {
+  background: radial-gradient(
+    circle at var(--mx, 50%) var(--my, 50%),
+    rgba(246, 226, 165, 0.28) 0%,
+    rgba(56, 189, 248, 0.14) 36%,
+    transparent 68%
+  );
+  mix-blend-mode: screen;
+}
+
+/* === Evolution Visual Progression (100% Cosmetic) === */
+
+.evo-l3-diagonal-holo {
+  background: linear-gradient(
+    125deg,
+    rgba(246, 226, 165, 0.14) 0%,
+    rgba(255, 255, 255, 0.24) 32%,
+    rgba(56, 189, 248, 0.18) 54%,
+    rgba(246, 226, 165, 0.16) 76%,
+    rgba(255, 255, 255, 0.12) 100%
+  );
+  background-size: 220% 220%;
+  animation: hex-foil-shift 6s ease infinite;
+  mix-blend-mode: color-dodge;
+}
+
+.evo-l3-diagonal-holo-lite {
+  background: linear-gradient(
+    125deg,
+    rgba(246, 226, 165, 0.14) 0%,
+    rgba(255, 255, 255, 0.22) 48%,
+    rgba(246, 226, 165, 0.12) 100%
+  );
+  background-size: 220% 220%;
+  animation: hex-foil-shift 6s ease infinite;
+  mix-blend-mode: screen;
+}
+
+@keyframes evo-sparkle-twinkle {
+  0%,
+  100% {
+    opacity: 0.18;
+    transform: scale(0.7);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.25);
+  }
+}
+
+.evo-l4-sparkle {
+  animation: evo-sparkle-twinkle 2.2s ease-in-out infinite;
+}
+
+@keyframes evo-card-pulse {
+  0% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+  30% {
+    transform: scale(1.06);
+    filter: brightness(1.38);
+  }
+  55% {
+    transform: scale(0.98);
+    filter: brightness(1.18);
+  }
+  100% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+}
+
+.evo-pulse-anim {
+  animation: evo-card-pulse 950ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes evo-shockwave {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.55);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+}
+
+.evo-shockwave-ring {
+  animation: evo-shockwave 900ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes evo-flash {
+  0% {
+    opacity: 0;
+  }
+  28% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.evo-flash-overlay {
+  animation: evo-flash 850ms ease-out forwards;
+}
+
+.perspective-1000 {
+  perspective: 1000px;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #070913;
+}
+::-webkit-scrollbar-thumb {
+  background: #2b3252;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #c89b3c;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .holo-foil-epic,
+  .holo-foil-mythic,
+  .evo-l3-diagonal-holo,
+  .evo-l3-diagonal-holo-lite,
+  .evo-l4-sparkle,
+  .evo-pulse-anim,
+  .evo-shockwave-ring,
+  .evo-flash-overlay {
+    animation: none !important;
+  }
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

@@ -1,0 +1,83 @@
+# AmigoDex — Visão Geral e Game Design Document (GDD)
+
+> **Resumo:** Card game colecionável mobile-first inspirado em *Pokémon TCG Pocket*, onde os personagens são os próprios amigos do grupo do WhatsApp, com pacotes diários, evolução por cartas repetidas, variantes ao longo do tempo e 3 modos de batalha.
+> **Temporada 1 (Coleção Base):** *PalHeimMon — Os Arautos da Discórdia Quântica*.
+
+## 1. Conceito e Loop Principal
+- **Fantasia do jogador:** colecionar, evoluir e batalhar usando versões estilizadas dos amigos do grupo, baseadas nas suas personalidades, manias e piadas internas.
+- **Ritual diário (menos de 1 min para abrir):**
+  1. Entrar pelo celular e abrir **1 pacote gratuito por dia** (3 a 5 cartas aleatórias).
+  2. Evoluir cartas repetidas usando cópias iguais.
+  3. Usar o deck para enfrentar **Decks Prontos (PvE)**, o **Chefe/Raid** ou **outro amigo (PvP)**.
+  4. Clicar em **"Compartilhar no Zap"** para gerar o resumo/card e zoar no grupo.
+
+## 2. Modos de Batalha
+1. **Campanha / Decks Prontos (PvE):** batalhas contra decks temáticos controlados pela IA para subir o nível da conta e testar sinergias. **Recompensa única (1ª vitória / First Clear):** cada deck PvE paga moedas e/ou 1 pacote bônus **apenas na primeira vez** que é vencido (impedindo farm infinito). Rejogar depois dá apenas XP cosmético/treino ou status de desafio.
+   - Exemplos de decks temáticos: *Lobby do LoL*, *Farmadores de PokeIdle*, *Debate de Domingo*, *Tropa da Academia*, *Máfia do Maraca*.
+2. **Chefe / Raid:** boss com HP alto para o grupo enfrentar (individualmente ou somando dano coletivo no período) e desbloquear recompensas/cartas evento.
+   - Exemplos de Chefes: *O Motor do Portão*, *Escort 96*, *A Lagartixa do Valheim*, *O Ban Hammer do Admin*.
+3. **Duelo entre Amigos (PvP):** x1 contra o deck montado por outro membro do grupo (com modo assíncrono — desafia mesmo se a pessoa não estiver online na hora).
+
+### Regra de Economia Anti-Farm (Todos no Mesmo Ritmo)
+- **Abertura diária é o coração do jogo:** o limite rígido de **1 pacote grátis por dia** mantém todo o grupo no mesmo ritmo e faz a resenha diária valer a pena.
+- **Zero farm infinito de moedas/pacotes:** vitórias repetidas em PvE **não** geram moedas nem pacotes extras.
+- **Recompensa única por marco (*First Clear*):** cada fase PvE paga moedas ou pacote bônus **uma única vez** por conta (`first_clear_claimed = true`).
+- **Teto opcional para compras com moedas:** se houver loja de pacotes extras com moedas ganhas em marcos/eventos, limitar a **no máximo 1 pacote extra por semana** (ou usar as moedas principalmente para molduras, cosméticos e evolução/trocas).
+
+## 3. Raridades e Variantes (Temporadas)
+Ao longo do tempo serão lançadas novas variantes (coleções/temporadas) dos mesmos personagens:
+- **Comum (C):** versão base / dia a dia.
+- **Incomum (I):** momento icônico / variação de hobby.
+- **Rara (R):** meme clássico / bordão forte.
+- **Épica (E):** edição especial com efeito brilhante (*holofoil* em CSS).
+- **Mítica (M):** edição lendária / evento histórico do grupo (drop baixíssimo).
+
+*Sugestão de proteção (pity):* todo pacote garante ao menos 1 carta Incomum+ (ou a cada 5 pacotes sem Rara+, uma Rara+ é garantida).
+
+### Carta Promo Exclusiva da Temporada 1 — "Criador do AmigoDex" (Mítica)
+- **Carta:** **Renan Sousa — Criador do AmigoDex** (`Sombra` / `Hype`, arte salva em `03_FOTOS/geradas/renan_sousa_criador_mitica.jpg`).
+- **Exclusividade:** **não cai em pacotes diários** e não pode ser evoluída por repetidas comuns.
+- **Como desbloquear:** derrotar o **Desafio do Criador** no PvE — um deck propositalmente **difícil** (sinergia forte de *Sombra + Hype*, cartas evoluídas e IA agressiva) que exige o jogador evoluir o próprio deck antes de conseguir vencer.
+- **Prestígio visual no site:** selo dourado fixo **`EDIÇÃO DO CRIADOR • T1`** + **numeração de série automática** no Supabase (`#001`, `#002`, `#003`...) pela ordem em que cada jogador venceu o desafio.
+
+## 4. Sistema de Evolução por Cópias Repetidas
+Cartas iguais não ficam paradas — servem para evoluir a mesma carta:
+- **Estágio 1 (Base):** 1 cópia (desbloqueia a carta no álbum).
+- **Estágio 2 (Aprimorada):** +2 cópias acumuladas (total 3) — moldura nova, buff de HP/ATQ.
+- **Estágio 3 (Veterana):** +4 cópias acumuladas (total 7) — efeito visual animado, melhoria nos golpes.
+- **Estágio 4 (Dourada / Máx):** +5 cópias acumuladas (total 12) — arte/borda dourada e título especial.
+
+*(Os números exatos podem ser ajustados depois no balanceamento conforme o tamanho final do catálogo.)*
+
+## 5. Regras Oficiais de Batalha e Balanceamento (Estilo Hearthstone)
+- **Atributos da Carta (3 números + 1 Passiva):**
+  - **Custo / Poder (`cost`, 1 a 6):** cristal azul no topo esquerdo; gasto do Poder do turno para baixar a carta na mesa.
+  - **Ataque (`atk`, 1 a 6):** medalhão dourado no canto inferior esquerdo.
+  - **Vida (`hp`, 2 a 7):** gota rubi no canto inferior direito.
+  - **Passiva / Efeito:** texto curto usando palavras-chave claras (**Entrada**, **Provocar**, **Escudo**, **Investida**).
+  - *Sem poder de ataque individual por golpe:* os antigos `DEF`, `VEL` e `power` por golpe foram removidos.
+- **Fluxo de Turnos (Mobile Vertical):**
+  - **HP do Herói:** `20` para cada lado (partidas rápidas de 2–4 min).
+  - **Sorteio Inicial:** moeda (*cara ou coroa*) define quem joga primeiro. Quem começa compra **3 cartas**; o 2º compra **4 cartas + 1 Cristal Hextech** (custo `0`, dá `+1 Poder` no turno).
+  - **Rampa de Poder (Mana):** começa em `1/1` no Turno 1 e sobe `+1` por turno (até `10/10`), recarregando totalmente no início de cada turno.
+  - **Limite de Mesa:** até **4 cartas por lado** (otimizado para celular vertical).
+  - **Combate:** carta recém-baixada descansa 1 turno (*Enjoo de invocação*, exceto com **Investida**). Ao atacar outra carta, ambas trocam dano simultaneamente. **Vantagem Elemental** concede `+1` de dano bônus.
+  - **Bloqueio de Herói:** não é possível atacar diretamente a Vida do Herói inimigo enquanto houver **qualquer carta inimiga** viva em campo (e cartas com **Provocar** têm prioridade obrigatória).
+- **Fórmula Oficial de Precificação Justa:**
+  - `Pontos = (ATQ × 1.0) + (VIDA × 0.75) + PesoPassiva`
+  - **Peso da Passiva:** `none = 0` | `light = 0.75` | `medium = 1.5` | `strong = 2.5`
+  - **`cost = clamp(round(Pontos / 2.5), 1, 6)`**
+
+## 6. Arquitetura Técnica Definida
+- **Plataforma:** Web App mobile-first / **PWA** (instalável na tela inicial do celular).
+- **Hospedagem Frontend:** **Cloudflare Pages** (interface iterada via **Google AI Studio**).
+- **Backend / Banco / Auth / Storage:** **Supabase**
+  - **Login:** Google Auth (1 clique) + trava simples de convite/whitelist para manter o jogo restrito ao grupo.
+  - **Banco (Postgres):** perfis, coleções/temporadas, cartas, inventário (`quantidade`, `nível`), decks, histórico de pacotes diários, batalhas e raids.
+  - **Storage:** hospedagem das artes finais das cartas.
+- **Painel `/admin`:** tela restrita para criar novas cartas, variantes, ajustar raridades/drops e subir imagens sem precisar mexer em código ou fazer novo deploy.
+
+## 7. Roadmap Sugerido
+- **Fase 1 (MVP):** Login Google + Álbum (AmigoDex) + Pacote diário com animação + Evolução por repetidas + Painel `/admin` + Botão copiar pro WhatsApp.
+- **Fase 2 (Batalhas):** Arena estilo Hearthstone (PvE) + Sistema de tipos elementais + Nível da conta.
+- **Fase 3 (Social):** Chefe/Raid em grupo + X1 entre amigos + Ranking + Trocas de repetidas.
