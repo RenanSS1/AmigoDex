@@ -20,9 +20,14 @@ function pickWeightedCard(
   rng: () => number
 ): CardDefinition {
   const candidates = pool.filter((c) => allowedRarities.includes(c.rarity));
-  const fallbackPool = candidates.length > 0 ? candidates : pool;
+  const comumFallback = candidates.length === 0 ? pool.filter((c) => c.rarity === 'comum') : [];
+  const fallbackPool =
+    candidates.length > 0 ? candidates : comumFallback.length > 0 ? comumFallback : pool;
 
   const totalWeight = fallbackPool.reduce((sum, card) => sum + (RARITY_WEIGHTS[card.rarity] ?? 10), 0);
+  if (totalWeight <= 0) {
+    return fallbackPool[Math.floor(rng() * fallbackPool.length) % fallbackPool.length];
+  }
   let roll = rng() * totalWeight;
 
   for (const card of fallbackPool) {

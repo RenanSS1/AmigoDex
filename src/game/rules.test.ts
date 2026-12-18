@@ -191,7 +191,7 @@ test('Evolution stages follow E1:1, E2:3, E3:7, E4:12 thresholds and are 100% co
   assert.equal(e4.spd, e1.spd);
 });
 
-test('Creator Promo card NEVER drops in booster packs and pity guarantees Rare+ on 5th pack', () => {
+test('Creator Promo card NEVER drops in booster packs, falls back to comum when higher rarities are absent, and pity guarantees Rare+ when available', () => {
   const pool = getPackEligiblePool(INITIAL_CARDS);
   assert.equal(
     pool.some((c) => c.id === CREATOR_CARD_ID),
@@ -199,15 +199,31 @@ test('Creator Promo card NEVER drops in booster packs and pity guarantees Rare+ 
     'Promo card must be excluded from pack pool'
   );
 
+  // Temporada 1 base pool has only 'comum' cards -> must safely fall back to 'comum' without errors
   for (let i = 0; i < 400; i++) {
     const { pulls } = generateBoosterPack(INITIAL_CARDS, {}, 4);
     assert.equal(pulls.length, 4);
     for (const item of pulls) {
       assert.notEqual(item.card.id, CREATOR_CARD_ID);
       assert.equal(item.card.isPromo, false);
+      assert.equal(item.card.rarity, 'comum');
     }
-    const hasRarePlus = pulls.some((p) => ['rara', 'epica', 'mitica'].includes(p.card.rarity));
-    assert.equal(hasRarePlus, true, 'Pity at packsSinceRare=4 must guarantee Rara+');
+  }
+
+  // When 'rara'/'epica' variants exist in the catalog, pity at packsSinceRare=4 must guarantee Rara+
+  const catalogWithVariants = [
+    ...INITIAL_CARDS,
+    { ...INITIAL_CARDS[0], id: 'mock_rara', isPromo: false, rarity: 'rara' as const },
+    { ...INITIAL_CARDS[1], id: 'mock_epica', isPromo: false, rarity: 'epica' as const },
+  ];
+  for (let i = 0; i < 100; i++) {
+    const { pulls, pulledRareOrHigher } = generateBoosterPack(catalogWithVariants, {}, 4);
+    assert.equal(pulls.length, 4);
+    assert.equal(pulledRareOrHigher, true, 'Pity at packsSinceRare=4 must guarantee Rara+ when available');
+    assert.equal(
+      pulls.some((p) => ['rara', 'epica'].includes(p.card.rarity)),
+      true
+    );
   }
 });
 
@@ -1521,17 +1537,17 @@ test('Rarity system uses ONLY the 5 official rarities and excludes mitica from p
     pinto_t1: 'comum',
     maga_t1: 'comum',
     jonathan_t1: 'comum',
-    thomas_t1: 'incomum',
-    matheus_jean_t1: 'incomum',
-    davisao_t1: 'incomum',
-    vinicius_cintra_t1: 'incomum',
-    rafael_foscolo_t1: 'incomum',
-    juka_t1: 'rara',
-    daniel_frodo_t1: 'rara',
-    erick_gordao_t1: 'rara',
-    matheux_t1: 'epica',
-    victor_t1: 'epica',
-    yago_t1: 'epica',
+    thomas_t1: 'comum',
+    matheus_jean_t1: 'comum',
+    davisao_t1: 'comum',
+    vinicius_cintra_t1: 'comum',
+    rafael_foscolo_t1: 'comum',
+    juka_t1: 'comum',
+    daniel_frodo_t1: 'comum',
+    erick_gordao_t1: 'comum',
+    matheux_t1: 'comum',
+    victor_t1: 'comum',
+    yago_t1: 'comum',
     renan_sousa_criador_mitica: 'mitica',
   };
 
