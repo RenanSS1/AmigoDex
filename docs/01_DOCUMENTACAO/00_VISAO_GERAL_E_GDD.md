@@ -35,9 +35,9 @@ Ao longo do tempo serão lançadas novas variantes (coleções/temporadas) dos m
 *Sugestão de proteção (pity):* todo pacote garante ao menos 1 carta Incomum+ (ou a cada 5 pacotes sem Rara+, uma Rara+ é garantida).
 
 ### Carta Promo Exclusiva da Temporada 1 — "Criador do AmigoDex" (Mítica)
-- **Carta:** **Renan Sousa — Criador do AmigoDex** (`Sombra` / `Hype`, arte salva em `03_FOTOS/geradas/renan_sousa_criador_mitica.jpg`).
+- **Carta:** **Renan Sousa — Criador do AmigoDex** (Tipo único: **Magia**, arte salva em `03_FOTOS/geradas/renan_sousa_criador_mitica.jpg`).
 - **Exclusividade:** **não cai em pacotes diários** e não pode ser evoluída por repetidas comuns.
-- **Como desbloquear:** derrotar o **Desafio do Criador** no PvE — um deck propositalmente **difícil** (sinergia forte de *Sombra + Hype*, cartas evoluídas e IA agressiva) que exige o jogador evoluir o próprio deck antes de conseguir vencer.
+- **Como desbloquear:** derrotar o **Desafio do Criador** no PvE — um deck propositalmente **difícil** (esquadrão evoluído com o Criador do AmigoDex e IA agressiva) que exige o jogador evoluir e equilibrar o próprio deck antes de conseguir vencer.
 - **Prestígio visual no site:** selo dourado fixo **`EDIÇÃO DO CRIADOR • T1`** + **numeração de série automática** no Supabase (`#001`, `#002`, `#003`...) pela ordem em que cada jogador venceu o desafio.
 
 ## 4. Sistema de Evolução por Cópias Repetidas
@@ -58,11 +58,20 @@ Cartas iguais não ficam paradas — servem para evoluir a mesma carta:
   - *Sem poder de ataque individual por golpe:* os antigos `DEF`, `VEL` e `power` por golpe foram removidos.
 - **Fluxo de Turnos (Mobile Vertical):**
   - **HP do Herói:** `20` para cada lado (partidas rápidas de 2–4 min).
-  - **Sorteio Inicial:** moeda (*cara ou coroa*) define quem joga primeiro. Quem começa compra **3 cartas**; o 2º compra **4 cartas + 1 Cristal Hextech** (custo `0`, dá `+1 Poder` no turno).
-  - **Rampa de Poder (Mana):** começa em `1/1` no Turno 1 e sobe `+1` por turno (até `10/10`), recarregando totalmente no início de cada turno.
+  - **Sorteio Inicial:** moeda (*cara ou coroa*) define quem joga primeiro. O modal exibe o resultado (ordem, compra inicial e bônus de Cristal Hextech) e permanece aberto até confirmação explícita no botão **Começar**, que fica bloqueado durante o giro inicial (~0,85s) para evitar toque acidental. Quem começa compra **3 cartas**; o 2º compra **4 cartas + 1 Cristal Hextech** (custo `0`, dá `+1 Poder` no turno).
+  - **Rampa de Poder (Mana):** começa em `1/1` no Turno 1 e sobe `+1` por turno (até `10/10`), recarregando totalmente no início de cada turno. Ambos os lados exibem o Poder com o mesmo componente de cristais azuis Hextech (versão compacta de 1 linha no topo para o oponente).
+  - **Interface Mobile da Arena:** tabuleiro leve em CSS/SVG Hextech (gradiente radial escuro, geometria hexagonal/runas em baixa opacidade, eixo divisor central e vinheta nas bordas) e medalhões de ATQ/VIDA nas cartas em campo reposicionados para preservar a leitura do nome.
+  - **Fila de Animações (Game Feel ~60fps):** eventos de passiva/sinergia são processados em fila curta (destaque com aura + badge `ENTRADA`/`SINERGIA`/`ESCUDO`/`PASSIVA`, projétil direcional opcional e impacto com número flutuante), separados da sequência de ataque (antecipação → investida → impacto sincronizado com atualização de HP/Escudo/morte, tremor contido e quebra visual de Escudo).
+  - **HUD da Mão e Deck (Mobile):** contador de deck compacto com ícone de pilha (`Layers`) + número ancorado na linha do Poder (fora do trilho da mão, com `title`/`aria-label`); cartas na mão com badges internos (Custo, status, nome e ATQ/VIDA dentro do frame sem vazar sobre vizinhas), overlap reduzido e destaque (`translateY` + `z-index`) no 1º toque/hover preservando o fluxo de 2 toques.
   - **Limite de Mesa:** até **4 cartas por lado** (otimizado para celular vertical).
-  - **Combate:** carta recém-baixada descansa 1 turno (*Enjoo de invocação*, exceto com **Investida**). Ao atacar outra carta, ambas trocam dano simultaneamente. **Vantagem Elemental** concede `+1` de dano bônus.
+  - **Combate:** carta recém-baixada descansa 1 turno (*Enjoo de invocação*, exceto com **Investida**). Ao atacar outra carta, ambas trocam dano simultaneamente. Não há tabela de vantagem elemental; em seu lugar, vigora a **Sinergia de Mesa (2+)** com **1 Tipo único** por carta (`Tanque`, `Físico`, `Suporte`, `Magia`).
+  - **Sinergia de Mesa (2+ aliados do mesmo tipo em campo):**
+    - **2+ Tanque:** cartas `Tanque` sofrem `-1` de dano no 1º ataque recebido por turno (mínimo `1`; **Escudo** anula normalmente).
+    - **2+ Físico:** cartas `Físico` ganham `+1` de Ataque ao atacar.
+    - **2+ Suporte:** ao fim do turno do dono, cura `+1` de Vida do aliado mais ferido (ou `+1` do Herói).
+    - **2+ Magia:** habilidades de **Entrada** de cartas `Magia` causam `+1` de dano extra (ou `1` de dano ao Herói inimigo se não tiver dano de entrada).
   - **Bloqueio de Herói:** não é possível atacar diretamente a Vida do Herói inimigo enquanto houver **qualquer carta inimiga** viva em campo (e cartas com **Provocar** têm prioridade obrigatória).
+  - **Condições de Derrota:** um lado perde imediatamente ao atingir **HP do Herói `<= 0`** ou ao ficar **sem recursos** (**campo vazio + mão vazia + deck vazio** após resolver todos os efeitos pendentes da ação/fim de turno). Quando o deck está vazio e há tentativa de compra, simplesmente nenhuma carta é comprada (sem dano extra ao Herói fora de ataques diretos e efeitos explícitos de cartas).
 - **Fórmula Oficial de Precificação Justa:**
   - `Pontos = (ATQ × 1.0) + (VIDA × 0.75) + PesoPassiva`
   - **Peso da Passiva:** `none = 0` | `light = 0.75` | `medium = 1.5` | `strong = 2.5`
@@ -79,5 +88,5 @@ Cartas iguais não ficam paradas — servem para evoluir a mesma carta:
 
 ## 7. Roadmap Sugerido
 - **Fase 1 (MVP):** Login Google + Álbum (AmigoDex) + Pacote diário com animação + Evolução por repetidas + Painel `/admin` + Botão copiar pro WhatsApp.
-- **Fase 2 (Batalhas):** Arena estilo Hearthstone (PvE) + Sistema de tipos elementais + Nível da conta.
+- **Fase 2 (Batalhas):** Arena estilo Hearthstone (PvE) + Sistema de 4 Tipos e Sinergia de Mesa (2+) + Nível da conta.
 - **Fase 3 (Social):** Chefe/Raid em grupo + X1 entre amigos + Ranking + Trocas de repetidas.

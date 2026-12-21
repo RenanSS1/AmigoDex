@@ -5,8 +5,7 @@
 - **Atividade consolidada:** **790 mensagens** (8.4% — **#7 geral** | Grupo Principal: 327 + *PalHeimMon*: 463)
 - **Tier / Leva:** Tier 1 — Núcleo Duro (Leva 1)
 - **Raridade Base Sugerida:** Rara
-- **Tipo Primário:** 🧠 **Mente**
-- **Tipo Secundário:** 🌿 **Grind**
+- **Tipo:** 💚 **Suporte**
 - **Pasta de Fotos:** `03_FOTOS/originais/davisao/`
 
 ## Personalidade & Arquétipo
@@ -19,14 +18,14 @@ O educado e reflexivo *"Bom dia, família 🌹"* que solta PDF de economia, cita
 - **Peso da Passiva:** `light` (0.75)
 
 ## Habilidade Passiva
-- **Teste da Garrafinha:** reduz em `1` todo dano recebido de cartas **Caos** ou **Hype**.
+- **Teste da Garrafinha:** **Entrada:** se houver aliado **Tanque** ou **Físico** em campo, concede `+1` de Vida a um deles (priorizando o mais ferido ou primeiro da fila); caso contrário, cura `+1` de Vida do seu **Herói**.
 
 ## Golpes
-1. **Bom Dia, Família 🌹** (`Mente`): ataca de leve e cura 12 de HP.
-2. **Extensão `/hunt` & Shiny Feebas** (`Grind`): ataque preciso com 20% de chance de acerto crítico reluzente (*Milotic!*).
-3. **Projeto Embarcado às 3h** (`Grind`): ataque concentrado movido a café solúvel e fragmentos vendidos pra gringos.
+1. **Bom Dia, Família 🌹** (`Suporte`): cumprimento gentil que mantém o foco.
+2. **Extensão `/hunt` & Shiny Feebas** (`Suporte`): ataque preciso com brilho reluzente (*Milotic!*).
+3. **Projeto Embarcado às 3h** (`Suporte`): ataque concentrado movido a café solúvel e fragmentos vendidos pra gringos.
 
 ## Ideias de Variantes Futuras
-- **Edição Bancada Stellantis** (`Grind`/`Tanque`): cercado de fios, placas e uma garrafa d'água.
-- **Edição Mercador de Gringos (ROO)** (`Mente`/`Grind`): contando anéis e moedas.
-- **Edição Professor de Economia** (`Mente`): quadro negro e livros.
+- **Edição Bancada Stellantis** (`Tanque`): cercado de fios, placas e uma garrafa d'água.
+- **Edição Mercador de Gringos (ROO)** (`Suporte`): contando anéis e moedas.
+- **Edição Professor de Economia** (`Magia`): quadro negro e livros.

@@ -7,6 +7,7 @@ import {
   resolvePveBattleRewards,
 } from '../game/economy';
 import { calculateCardCost } from '../game/cardCost';
+import { isValidElementType } from '../game/elements';
 import { EVOLUTION_THRESHOLDS, getMaxEligibleStage, toCompactAttack, toCompactHealth } from '../game/evolution';
 import { generateBoosterPack } from '../game/packs';
 import {
@@ -41,6 +42,35 @@ export const DEFAULT_DEV_FLAGS: DevFlags = {
   devInfinitePacks: false,
   devFreeEvolution: false,
 };
+
+function isProdEnvironment(): boolean {
+  return Boolean((import.meta as ImportMeta & { env?: { PROD?: boolean } }).env?.PROD);
+}
+
+export function canUseDevCheats(
+  profile: Pick<PlayerProfile, 'isAdmin'>,
+  isProd: boolean = isProdEnvironment()
+): boolean {
+  return !isProd || Boolean(profile.isAdmin);
+}
+
+export function getEffectiveDevFlags(
+  state: Pick<PersistedAppState, 'profile' | 'devFlags'>,
+  isProd: boolean = isProdEnvironment()
+): DevFlags {
+  const raw: DevFlags = {
+    ...DEFAULT_DEV_FLAGS,
+    ...(state.devFlags ?? {}),
+  };
+  if (!canUseDevCheats(state.profile, isProd)) {
+    return {
+      ...raw,
+      devInfinitePacks: false,
+      devFreeEvolution: false,
+    };
+  }
+  return raw;
+}
 
 export interface PersistedAppState {
   profile: PlayerProfile;
@@ -313,7 +343,7 @@ export function applyPackOpening(
   now: Date = new Date(),
   options?: { devInfinitePacks?: boolean }
 ): { nextState: PersistedAppState; pulls: PackPullItem[]; error?: string } {
-  const isDevInfinite = Boolean(options?.devInfinitePacks);
+  const isDevInfinite = Boolean(options?.devInfinitePacks) && canUseDevCheats(state.profile);
   const today = getLocalDayKey(now);
   if (!isDevInfinite) {
     if (source === 'daily' && state.profile.lastDailyPackDate === today) {
@@ -400,7 +430,7 @@ export function applyEvolution(
 ): { nextState: PersistedAppState; newStage: EvolutionStage | null } {
   const item = state.inventory[cardId];
   if (!item) return { nextState: state, newStage: null };
-  const isDevFree = Boolean(options?.devFreeEvolution);
+  const isDevFree = Boolean(options?.devFreeEvolution) && canUseDevCheats(state.profile);
   if (isDevFree) {
     if (item.stage >= 4) {
       return { nextState: state, newStage: null };
@@ -518,6 +548,32 @@ export function devAddCoins(state: PersistedAppState, amount: number): Persisted
     profile: {
       ...state.profile,
       coins: Math.max(0, state.profile.coins + amount),
+    },
+  };
+  saveLocalState(nextState);
+  return nextState;
+}
+
+export function devUnlockDailyPack(state: PersistedAppState): PersistedAppState {
+  const nextState: PersistedAppState = {
+    ...state,
+    profile: {
+      ...state.profile,
+      lastDailyPackDate: null,
+      lastWeeklyCoinPackAt: null,
+    },
+  };
+  saveLocalState(nextState);
+  return nextState;
+}
+
+export function devResetPveFirstClear(state: PersistedAppState): PersistedAppState {
+  const nextState: PersistedAppState = {
+    ...state,
+    profile: {
+      ...state.profile,
+      clearedPveIds: [],
+      creatorChallengeCleared: false,
     },
   };
   saveLocalState(nextState);
@@ -802,8 +858,7 @@ export async function hydrateFromSupabaseIfSignedIn(
       rarity: r.rarity,
       isPromo: r.is_promo,
       isTier1Base: false,
-      primaryType: r.primary_type,
-      secondaryType: r.secondary_type ?? undefined,
+      primaryType: isValidElementType(r.primary_type) ? r.primary_type : 'fisico',
       baseHp: r.base_hp,
       baseAtk: r.base_atk,
       baseDef: r.base_def,
@@ -813,7 +868,7 @@ export async function hydrateFromSupabaseIfSignedIn(
         toCompactHealth(r.base_hp),
         r.rarity === 'mitica' || r.rarity === 'epica' ? 'strong' : 'light'
       ),
-      hasTaunt: r.primary_type === 'tanque' || r.secondary_type === 'tanque',
+      hasTaunt: r.primary_type === 'tanque',
       passiveName: r.passive_name,
       passiveDesc: r.passive_desc,
       moves: Array.isArray(r.moves) ? r.moves : [],
@@ -967,7 +1022,7 @@ async function syncAdminCardToSupabase(card: CardDefinition) {
     rarity: card.rarity,
     is_promo: card.isPromo,
     primary_type: card.primaryType,
-    secondary_type: card.secondaryType ?? null,
+    secondary_type: null,
     base_hp: card.baseHp,
     base_atk: card.baseAtk,
     base_def: card.baseDef,

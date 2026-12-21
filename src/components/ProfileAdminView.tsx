@@ -7,12 +7,14 @@ import {
   Layers,
   LogIn,
   LogOut,
+  PackageOpen,
   Pencil,
   Plus,
   RotateCcw,
   Settings,
   ShieldCheck,
   Sparkles,
+  Swords,
   Unlock,
   Wrench,
 } from 'lucide-react';
@@ -48,6 +50,8 @@ interface ProfileAdminViewProps {
   onDevUnlockAllCards: (includeCreatorPromo: boolean) => void;
   onDevMaxEvolutionAll: () => void;
   onDevAddCoins: (amount: number) => void;
+  onDevUnlockDailyPack: () => void;
+  onDevResetPveFirstClear: () => void;
   onResetLocal: () => void;
 }
 
@@ -66,13 +70,14 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
   onDevUnlockAllCards,
   onDevMaxEvolutionAll,
   onDevAddCoins,
+  onDevUnlockDailyPack,
+  onDevResetPveFirstClear,
   onResetLocal,
 }) => {
   const [name, setName] = useState('');
   const [subtitle, setSubtitle] = useState('');
   const [rarity, setRarity] = useState<Rarity>('rara');
-  const [primaryType, setPrimaryType] = useState<ElementType>('caos');
-  const [secondaryType, setSecondaryType] = useState<ElementType | ''>('hype');
+  const [primaryType, setPrimaryType] = useState<ElementType>('fisico');
   const [baseHp, setBaseHp] = useState(3);
   const [baseAtk, setBaseAtk] = useState(2);
   const [passiveTier, setPassiveTier] = useState<PassiveTier>('light');
@@ -84,7 +89,7 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
   const [includeCreatorPromo, setIncludeCreatorPromo] = useState(false);
   const [devFeedback, setDevFeedback] = useState<string | null>(null);
 
-  const canShowDevPanel = import.meta.env.DEV || devFlags.devModeEnabled;
+  const canShowDevPanel = Boolean(import.meta.env.DEV) || Boolean(devFlags.devModeEnabled);
 
   const triggerDevFeedback = (msg: string) => {
     setDevFeedback(msg);
@@ -118,14 +123,13 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
       isPromo: false,
       isTier1Base: false,
       primaryType,
-      secondaryType: secondaryType || undefined,
       baseHp: Math.min(7, Math.max(1, baseHp)),
       baseAtk: Math.min(6, Math.max(1, baseAtk)),
       baseDef: 76,
       baseSpd: 78,
       passiveTier,
       cost: Math.min(6, Math.max(1, cost)),
-      hasTaunt: primaryType === 'tanque' || secondaryType === 'tanque',
+      hasTaunt: primaryType === 'tanque',
       passiveName: passiveName.trim() || 'Vontade Hextech',
       passiveDesc: passiveDesc.trim() || 'Habilidade customizada cadastrada via painel /admin.',
       moves: [
@@ -133,12 +137,12 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
           id: `${slug}_m1`,
           name: 'Golpe Padrão',
           type: primaryType,
-          description: 'Ataque direto do tipo primário.',
+          description: 'Ataque direto da carta.',
         },
         {
           id: `${slug}_m2`,
-          name: 'Pulso Secundário',
-          type: secondaryType || primaryType,
+          name: 'Pulso Tático',
+          type: primaryType,
           description: 'Ataque tático de pressão.',
         },
         {
@@ -184,18 +188,20 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
                 <Layers className="w-3.5 h-3.5" />
                 <span>Meus Decks</span>
               </button>
-              <button
-                type="button"
-                onClick={() => onToggleAdmin(!showAdmin)}
-                className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold border flex items-center gap-1.5 cursor-pointer transition-colors ${
-                  showAdmin
-                    ? 'bg-[#C89B3C] text-[#070913] border-[#F6E2A5]'
-                    : 'bg-[#080B18] text-slate-300 border-slate-700 hover:border-[#C89B3C]/60'
-                }`}
-              >
-                <Settings className="w-3.5 h-3.5" />
-                <span>Admin</span>
-              </button>
+              {profile.isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => onToggleAdmin(!showAdmin)}
+                  className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold border flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    showAdmin
+                      ? 'bg-[#C89B3C] text-[#070913] border-[#F6E2A5]'
+                      : 'bg-[#080B18] text-slate-300 border-slate-700 hover:border-[#C89B3C]/60'
+                  }`}
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  <span>Admin</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -483,7 +489,33 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
           </div>
 
           {/* Quick Actions Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            <button
+              type="button"
+              data-testid="dev-unlock-daily-pack"
+              onClick={() => {
+                onDevUnlockDailyPack();
+                triggerDevFeedback('Pacote diário e extra semanal liberados localmente.');
+              }}
+              className="min-h-[42px] rounded-lg px-3 bg-[#101833] hover:bg-[#19244A] border border-slate-700 hover:border-sky-400/50 text-sky-200 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <PackageOpen className="w-3.5 h-3.5 text-sky-300" />
+              <span>Liberar pacote diário</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="dev-reset-pve-first-clear"
+              onClick={() => {
+                onDevResetPveFirstClear();
+                triggerDevFeedback('First Clear PvE e Desafio do Criador resetados (álbum mantido).');
+              }}
+              className="min-h-[42px] rounded-lg px-3 bg-[#101833] hover:bg-[#19244A] border border-slate-700 hover:border-emerald-400/50 text-emerald-200 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Swords className="w-3.5 h-3.5 text-emerald-300" />
+              <span>Resetar First Clear PvE</span>
+            </button>
+
             <button
               type="button"
               data-testid="dev-max-evolution"
@@ -514,7 +546,7 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
               type="button"
               data-testid="reset-local-button"
               onClick={onResetLocal}
-              className="min-h-[42px] rounded-lg px-3 bg-[#0B0F20] hover:bg-rose-950/50 border border-slate-700 hover:border-rose-500/50 text-slate-300 hover:text-rose-200 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              className="min-h-[42px] rounded-lg px-3 bg-[#0B0F20] hover:bg-rose-950/50 border border-slate-700 hover:border-rose-500/50 text-slate-300 hover:text-rose-200 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors sm:col-span-2 lg:col-span-2"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Resetar local</span>
@@ -524,7 +556,7 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
       )}
 
       {/* Collapsible Painel /admin */}
-      {showAdmin && (
+      {profile.isAdmin && showAdmin && (
         <div className="rounded-xl bg-[#10152B] border border-[#C89B3C]/40 p-4 sm:p-6 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-lg font-bold text-[#F6E2A5] flex items-center gap-2">
@@ -572,7 +604,7 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label htmlFor="adm-rarity" className="block text-xs text-slate-300 mb-1">
                   Raridade
@@ -592,7 +624,7 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
               </div>
               <div>
                 <label htmlFor="adm-t1" className="block text-xs text-slate-300 mb-1">
-                  Tipo Primário
+                  Tipo
                 </label>
                 <select
                   id="adm-t1"
@@ -600,24 +632,6 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
                   onChange={(e) => setPrimaryType(e.target.value as ElementType)}
                   className="w-full min-h-[44px] rounded-lg bg-[#080B18] border border-slate-700 px-3 text-sm text-slate-100"
                 >
-                  {ELEMENT_LIST.map((el) => (
-                    <option key={el} value={el}>
-                      {ELEMENT_META[el].label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label htmlFor="adm-t2" className="block text-xs text-slate-300 mb-1">
-                  Tipo Secundário
-                </label>
-                <select
-                  id="adm-t2"
-                  value={secondaryType}
-                  onChange={(e) => setSecondaryType(e.target.value as ElementType | '')}
-                  className="w-full min-h-[44px] rounded-lg bg-[#080B18] border border-slate-700 px-3 text-sm text-slate-100"
-                >
-                  <option value="">Nenhum (Monotipo)</option>
                   {ELEMENT_LIST.map((el) => (
                     <option key={el} value={el}>
                       {ELEMENT_META[el].label}

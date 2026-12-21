@@ -146,10 +146,7 @@ export const StarterPickerScreen: React.FC<StarterPickerScreenProps> = ({
                 className="pointer-events-auto w-full rounded-2xl bg-[#0B1022]/85 backdrop-blur-md border border-[#C89B3C]/55 p-4 space-y-3 shadow-[0_18px_40px_rgba(0,0,0,0.78)]"
               >
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                  <ElementCrest type={selectedCard.primaryType} compact />
-                  {selectedCard.secondaryType && (
-                    <ElementCrest type={selectedCard.secondaryType} compact />
-                  )}
+                  <ElementCrest type={selectedCard.primaryType} />
                 </div>
 
                 <div className="rounded-xl bg-[#101730]/90 border border-[#C89B3C]/35 px-3.5 py-2.5">

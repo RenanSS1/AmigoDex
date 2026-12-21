@@ -1,14 +1,6 @@
 import type { PassiveTier } from './cardCost';
 
-export type ElementType =
-  | 'caos'
-  | 'grind'
-  | 'chill'
-  | 'tanque'
-  | 'hype'
-  | 'mente'
-  | 'sombra'
-  | 'clerigo';
+export type ElementType = 'tanque' | 'fisico' | 'suporte' | 'magia';
 
 export type Rarity =
   | 'comum'
@@ -45,7 +37,6 @@ export interface CardDefinition {
   isPromo: boolean;
   isTier1Base: boolean;
   primaryType: ElementType;
-  secondaryType?: ElementType;
   baseHp: number;
   baseAtk: number;
   baseDef: number;
@@ -107,38 +98,6 @@ export interface OpponentPreset {
     stage: EvolutionStage;
   }[];
   description: string;
-}
-
-export interface CombatantState {
-  instanceId: string;
-  card: CardDefinition;
-  stage: EvolutionStage;
-  maxHp: number;
-  currentHp: number;
-  atk: number;
-  def: number;
-  spd: number;
-  shieldHp: number;
-  atkBonusPct: number;
-  defBonusPct: number;
-  atkDebuffPct: number;
-  defDebuffPct: number;
-  adminGuardUsed: boolean;
-  turnsActive: number;
-  autoHuntStacks: number;
-  confusedTurns: number;
-}
-
-export interface DamageResult {
-  damage: number;
-  healed: number;
-  effectiveness: number;
-  effectivenessLabel: 'super' | 'resistido' | 'neutro';
-  isStab: boolean;
-  isCrit: boolean;
-  passiveTriggered?: string;
-  blockedByAdminGuard?: boolean;
-  shieldAbsorbed: number;
 }
 
 export interface PackPullItem {

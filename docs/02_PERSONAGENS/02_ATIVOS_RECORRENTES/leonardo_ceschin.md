@@ -5,8 +5,7 @@
 - **Atividade no chat:** 74 mensagens (2.0% — #13 do grupo)
 - **Tier / Leva:** Tier 2 — Ativo Recorrente (Leva 2)
 - **Raridade Base Sugerida:** Comum / Incomum
-- **Tipo Primário:** 🌊 **Chill**
-- **Tipo Secundário:** ✨ **Clérigo**
+- **Tipo:** 🛡️ **Tanque**
 - **Pasta de Fotos:** `03_FOTOS/originais/leonardo_ceschin/`
 
 ## Personalidade & Arquétipo
@@ -19,12 +18,12 @@ O diplomata sensato que tenta colocar senso crítico nas brigas mais acaloradas 
 - **Peso da Passiva:** `light` (0.75)
 
 ## Habilidade Passiva
-- **Paz Sim, Violência Não:** **Provocar**. Cartas **Caos** causam `-1` de dano contra ele.
+- **Paz Sim, Violência Não:** **Provocar**. **Entrada:** se houver outro aliado **Tanque** ou **Suporte** em campo, ganha `+1` de Vida.
 
 ## Golpes
-1. **Toca-lhe a Sineta 🔔** (`Clérigo`): ataca e remove efeitos negativos (debuffs) próprios.
-2. **Paz Sim, Violência Não** (`Chill`): cura 18 de HP e reduz o Ataque do inimigo em 10%.
-3. **É o Puro Farmas** (`Grind`): ataque estável que sempre acerta (ignora esquiva).
+1. **Toca-lhe a Sineta 🔔** (`Tanque`): acalma o combate e sustenta a linha de frente.
+2. **Paz Sim, Violência Não** (`Tanque`): entra em campo protegendo os aliados.
+3. **É o Puro Farmas** (`Tanque`): ataque estável e consistente.
 
 ## Ideias de Variantes Futuras
-- **Edição Diplomata do Grupo** (`Clérigo`/`Mente`): paletó e sineta dourada.
+- **Edição Diplomata do Grupo** (`Suporte`): paletó e sineta dourada.

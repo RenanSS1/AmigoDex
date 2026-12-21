@@ -5,8 +5,7 @@
 - **Atividade consolidada:** **1.671 mensagens** (17.8% — **#1 geral!** | Grupo Principal: 111 + *PalHeimMon*: 1.560)
 - **Tier / Leva:** **Tier 1 — Núcleo Duro (Leva 1)** *(promovido após consolidar os 2 grupos!)*
 - **Raridade Base Sugerida:** Rara *(com variantes Épicas/Míticas)*
-- **Tipo Primário:** 🌿 **Grind**
-- **Tipo Secundário:** ✨ **Clérigo**
+- **Tipo:** 💚 **Suporte**
 - **Pasta de Fotos:** `03_FOTOS/originais/matheux/`
 
 ## Personalidade & Arquétipo
@@ -22,12 +21,12 @@ O grande motor de conversa do *PalHeimMon* (#1 somando os dois grupos!). No *Pok
 - **RNG Boostado da Alt:** **Entrada:** 50% de chance de ganhar `+1/+1` (*Shiny!*) ou 50% de curar `+2` de Vida do seu **Herói**.
 
 ## Golpes
-1. **4 Contas VIP** (`Grind`): ataca várias vezes em sequência com dano constante, ótimo contra escudos.
-2. **Café da Manhã do Marido Troféu** (`Clérigo`): serve pão caseiro e brownie da Airfryer, curando 14 de HP e dando +15% de Ataque no próximo turno.
-3. **Nincada por 300 Gemas** (`Grind`): explosão de impacto absurdo; com chance de deixar o oponente em choque (*"presente pra comunidade"*).
+1. **4 Contas VIP** (`Suporte`): pressão constante na arena.
+2. **Café da Manhã do Marido Troféu** (`Suporte`): serve pão caseiro da Airfryer e recupera fôlego do grupo.
+3. **Nincada por 300 Gemas** (`Suporte`): impacto inesperado na mesa (*"presente pra comunidade"*).
 
 ## Ideias de Variantes Futuras
-- **Edição Padeiro / Rodrigo Hilbert** (`Clérigo`/`Grind`): avental, Airfryer reluzente e pão saindo do forno.
-- **Edição Chester de Lumiar** (`Hype`/`Sombra`): estilo rock anos 2000.
-- **Edição Pescador de WoW Forever** (`Chill`/`Grind`): vara de pesca e 2h de paz.
-- **Edição Vendedor de Shiny (300g)** (`Caos`/`Clérigo`): aura dourada trágica.
+- **Edição Padeiro / Rodrigo Hilbert** (`Suporte`): avental, Airfryer reluzente e pão saindo do forno.
+- **Edição Chester de Lumiar** (`Magia`): estilo rock anos 2000.
+- **Edição Pescador de WoW Forever** (`Tanque`): vara de pesca e 2h de paz.
+- **Edição Vendedor de Shiny (300g)** (`Físico`): aura dourada trágica.

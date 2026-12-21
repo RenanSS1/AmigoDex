@@ -5,8 +5,7 @@
 - **Atividade consolidada:** **642 mensagens** (6.8% — **#8 geral** | Grupo Principal: 360 + *PalHeimMon*: 282)
 - **Tier / Leva:** Tier 1 — Núcleo Duro (Leva 1)
 - **Raridade Base Sugerida:** Rara *(criador do AmigoDex!)*
-- **Tipo Primário:** 👻 **Sombra**
-- **Tipo Secundário:** ⚡ **Hype**
+- **Tipo:** ✨ **Magia**
 - **Pasta de Fotos:** `03_FOTOS/originais/renan_sousa/`
 
 ## Personalidade & Arquétipo
@@ -22,13 +21,13 @@ O cara das figurinhas mais polêmicas, dos baits rápidos e do lendário espíri
 - **Mestre das Figurinhas:** **Entrada:** causa `1` de dano a uma carta inimiga aleatória.
 
 ## Golpes
-1. **Rajada de 80 Imagens** (`Hype`): dispara uma chuva de figurinhas/memes que atinge mesmo defesas altas.
-2. **Torcida pro Dia de Treino** (`Sombra`): irrita profundamente o oponente, causando dano elevado contra cartas do tipo Mente e Grind (*"Jukas Mentality tilted!"*).
-3. **Ash do Velho Testamento** (`Hype`): ataque nostálgico de alto impacto com +20% de chance de acerto crítico.
+1. **Rajada de 80 Imagens** (`Magia`): dispara uma chuva de figurinhas/memes sobre o alvo.
+2. **Torcida pro Dia de Treino** (`Magia`): irrita profundamente o oponente em busca de tilt (*"Jukas Mentality tilted!"*).
+3. **Ash do Velho Testamento** (`Magia`): ataque nostálgico anos 2000.
 
 ## Ideias de Variantes Futuras
-- **Edição Criador do AmigoDex — Mítica Exclusiva (`Sombra`/`Hype`)** — *ARTE APROVADA!* Salva em `03_FOTOS/geradas/renan_sousa_criador_mitica.jpg`. **Não cai em pacote diário:** só pode ser obtida vencendo o **Desafio do Criador** no PvE (deck propositalmente difícil, exigindo cartas mais fortes/evoluídas). Inclui selo **`EDIÇÃO DO CRIADOR • T1`** e número de série (`#001`, `#002`...) por ordem de conquista no Supabase.
-- **Edição Regenego (Fusão Regieleki)** (`Hype`/`Sombra`): raios e pokébola comum.
-- **Edição Arquiteto do Valheim (`abapiroll`)** (`Tanque`/`Caos`): martelo de construção e estátua protetora.
-- **Edição Show da Amy Lee** (`Sombra`/`Clérigo`): vibe gótica anos 2000.
-- **Edição Banido e Readicionado** (`Sombra`): moldura quebrada de grupo do WhatsApp.
+- **Edição Criador do AmigoDex — Mítica Exclusiva (`Magia`)** — *ARTE APROVADA!* Salva em `03_FOTOS/geradas/renan_sousa_criador_mitica.jpg`. **Não cai em pacote diário:** só pode ser obtida vencendo o **Desafio do Criador** no PvE (deck propositalmente difícil, exigindo cartas mais fortes/evoluídas). Inclui selo **`EDIÇÃO DO CRIADOR • T1`** e número de série (`#001`, `#002`...) por ordem de conquista no Supabase.
+- **Edição Regenego (Fusão Regieleki)** (`Magia`): raios e pokébola comum.
+- **Edição Arquiteto do Valheim (`abapiroll`)** (`Tanque`): martelo de construção e estátua protetora.
+- **Edição Show da Amy Lee** (`Magia`): vibe gótica anos 2000.
+- **Edição Banido e Readicionado** (`Físico`): moldura quebrada de grupo do WhatsApp.

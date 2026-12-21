@@ -226,7 +226,11 @@
   .evo-l4-sparkle,
   .evo-pulse-anim,
   .evo-shockwave-ring,
-  .evo-flash-overlay {
+  .evo-flash-overlay,
+  .arena-hit-shake,
+  .arena-card-flash,
+  .arena-shield-break,
+  .arena-passive-aura {
     animation: none !important;
   }
 }
@@ -237,4 +241,68 @@
 }
 .no-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+/* === Arena Hextech Board Background (Lightweight CSS/SVG) === */
+.arena-hextech-bg {
+  background-color: #060914;
+  background-image:
+    radial-gradient(ellipse 85% 58% at 50% 46%, rgba(30, 58, 118, 0.28) 0%, rgba(12, 20, 44, 0.22) 48%, rgba(4, 6, 14, 0.92) 100%),
+    radial-gradient(circle at 50% 46%, rgba(200, 155, 60, 0.09) 0%, transparent 42%),
+    radial-gradient(circle at 15% 18%, rgba(56, 189, 248, 0.07) 0%, transparent 34%),
+    radial-gradient(circle at 85% 74%, rgba(56, 189, 248, 0.06) 0%, transparent 36%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='52' viewBox='0 0 60 52'%3E%3Cpath d='M30 1 L59 14 L59 38 L30 51 L1 38 L1 14 Z' fill='none' stroke='%23C89B3C' stroke-opacity='0.09' stroke-width='0.8'/%3E%3Cpath d='M30 9 L50 18 L50 34 L30 43 L10 34 L10 18 Z' fill='none' stroke='%2338BDF8' stroke-opacity='0.055' stroke-width='0.6'/%3E%3Ccircle cx='30' cy='26' r='1.1' fill='%23C89B3C' fill-opacity='0.09'/%3E%3C/svg%3E");
+  background-size: 100% 100%, 100% 100%, 100% 100%, 100% 100%, 60px 52px;
+  background-position: center;
+}
+
+.arena-hextech-vignette {
+  background: radial-gradient(
+    ellipse 78% 72% at 50% 46%,
+    transparent 45%,
+    rgba(3, 5, 12, 0.58) 82%,
+    rgba(2, 4, 10, 0.88) 100%
+  );
+}
+
+/* === Arena Combat & Passive Game Feel (GPU transform/opacity only) === */
+@keyframes arena-shake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-3px, 1px, 0); }
+  40% { transform: translate3d(3px, -1px, 0); }
+  60% { transform: translate3d(-2px, 1px, 0); }
+  80% { transform: translate3d(2px, 0, 0); }
+}
+
+.arena-hit-shake {
+  animation: arena-shake 220ms ease-out;
+}
+
+@keyframes arena-flash-pop {
+  0% { opacity: 0.9; transform: scale(0.85); }
+  100% { opacity: 0; transform: scale(1.25); }
+}
+
+.arena-card-flash {
+  animation: arena-flash-pop 240ms ease-out forwards;
+}
+
+@keyframes arena-shield-shatter {
+  0% { opacity: 0.95; transform: scale(0.75); }
+  55% { opacity: 0.8; transform: scale(1.28); }
+  100% { opacity: 0; transform: scale(1.65); }
+}
+
+.arena-shield-break {
+  animation: arena-shield-shatter 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes arena-passive-pulse {
+  0% { opacity: 0.25; transform: scale(0.95); }
+  45% { opacity: 0.95; transform: scale(1.06); }
+  100% { opacity: 0.35; transform: scale(1.01); }
+}
+
+.arena-passive-aura {
+  animation: arena-passive-pulse 360ms ease-out;
 }

@@ -36,8 +36,8 @@ create table if not exists public.cards (
   subtitle text,
   rarity text not null check (rarity in ('comum','incomum','rara','epica','mitica')),
   is_promo boolean not null default false, -- promo não cai em pacote diário
-  primary_type text not null check (primary_type in ('caos','grind','chill','tanque','hype','mente','sombra','clerigo')),
-  secondary_type text check (secondary_type in ('caos','grind','chill','tanque','hype','mente','sombra','clerigo')),
+  primary_type text not null check (primary_type in ('tanque','fisico','suporte','magia')),
+  secondary_type text, -- legado (sempre null no sistema de tipo único)
   base_hp integer not null,
   base_atk integer not null,
   base_def integer not null,

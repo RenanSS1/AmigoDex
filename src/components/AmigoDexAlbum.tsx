@@ -146,11 +146,7 @@ export const AmigoDexAlbum: React.FC<AmigoDexAlbumProps> = ({
       if (ownershipFilter === 'owned' && !owned) return false;
       if (ownershipFilter === 'missing' && owned) return false;
       if (rarityFilter !== 'all' && card.rarity !== rarityFilter) return false;
-      if (
-        typeFilter !== 'all' &&
-        card.primaryType !== typeFilter &&
-        card.secondaryType !== typeFilter
-      ) {
+      if (typeFilter !== 'all' && card.primaryType !== typeFilter) {
         return false;
       }
       if (q) {
@@ -660,6 +656,7 @@ export const AmigoDexAlbum: React.FC<AmigoDexAlbumProps> = ({
                     locked={!selectedState}
                     interactiveTilt
                     touchTilt
+                    priority
                   />
                 </motion.div>
               </motion.div>
@@ -674,12 +671,9 @@ export const AmigoDexAlbum: React.FC<AmigoDexAlbumProps> = ({
                 onClick={(e) => e.stopPropagation()}
                 className="pointer-events-auto w-full rounded-2xl bg-[#0B1022]/80 backdrop-blur-md border border-[#C89B3C]/45 p-3.5 sm:p-4 space-y-3 shadow-[0_18px_40px_rgba(0,0,0,0.75)]"
               >
-                {/* Type Badges */}
+                {/* Type Badge */}
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                  <ElementCrest type={selectedCard.primaryType} compact />
-                  {selectedCard.secondaryType && (
-                    <ElementCrest type={selectedCard.secondaryType} compact />
-                  )}
+                  <ElementCrest type={selectedCard.primaryType} />
                   {selectedCard.isPromo && selectedState && (
                     <span className="rounded-md bg-[#1A140A]/90 border border-[#F6E2A5]/60 px-2 py-0.5 font-mono-num text-[11px] font-bold text-[#F6E2A5] inline-flex items-center gap-1">
                       <Award className="w-3 h-3" />

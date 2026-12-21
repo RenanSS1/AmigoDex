@@ -5,8 +5,7 @@
 - **Atividade consolidada:** **1.039 mensagens** (11.1% — **#5 geral** | Grupo Principal: 242 + *PalHeimMon*: 797)
 - **Tier / Leva:** Tier 1 — Núcleo Duro (Leva 1)
 - **Raridade Base Sugerida:** Rara
-- **Tipo Primário:** 🌊 **Chill**
-- **Tipo Secundário:** ⚡ **Hype**
+- **Tipo:** ✨ **Magia**
 - **Pasta de Fotos:** `03_FOTOS/originais/juka/`
 
 ## Personalidade & Arquétipo
@@ -19,15 +18,15 @@ Sócio-fundador da resenha e um dos maiores agitadores do *PalHeimMon*. Adora o 
 - **Peso da Passiva:** `light` (0.75)
 
 ## Habilidade Passiva
-- **Jukas Mentality:** causa `+1` de dano extra contra cartas **Grind** ou **Tanque**.
+- **Jukas Mentality:** **Entrada:** se houver outro aliado **Magia** em campo, causa `2` de dano a uma carta inimiga aleatória *(+1 de dano extra pela Sinergia 2+ Magia)*.
 
 ## Golpes
-1. **Sepa Depois** (`Chill`): ataque despretensioso que reduz o dano recebido em 15% no próximo turno.
-2. **27 Shinies, 0 Capturas** (`Sombra`): descarrega toda a frustração de RNG com chance de deixar o oponente confuso.
-3. **Alakazam de Outlands** (`Hype`): explosão psíquica/elétrica de dano direto (*"Dia de Hospício!"*).
+1. **Sepa Depois** (`Magia`): ataque despretensioso com calma de Outlands.
+2. **27 Shinies, 0 Capturas** (`Magia`): descarrega a frustração do RNG no alvo.
+3. **Alakazam de Outlands** (`Magia`): explosão psíquica e elétrica (*"Dia de Hospício!"*).
 
 ## Ideias de Variantes Futuras
-- **Edição Torcida no Maraca (Manto Ray Lewis)** (`Hype`/`Tanque`).
-- **Edição Discípulo do Professor FalleN** (`Mente`/`Hype`): fone e leitura de jogo TR.
-- **Edição Jukas Mentality (BDO Zerk / RAID Mítico)** (`Caos`/`Hype`): machado preto e vermelho.
-- **Edição Cobrador do Palworld** (`Tanque`/`Chill`): esperando o Pix da galera.
+- **Edição Torcida no Maraca (Manto Ray Lewis)** (`Tanque`).
+- **Edição Discípulo do Professor FalleN** (`Magia`): fone e leitura de jogo TR.
+- **Edição Jukas Mentality (BDO Zerk / RAID Mítico)** (`Físico`): machado preto e vermelho.
+- **Edição Cobrador do Palworld** (`Tanque`): esperando o Pix da galera.

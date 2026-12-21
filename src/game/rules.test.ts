@@ -1,12 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  EFFECTIVENESS_MATRIX,
-  ELEMENT_LIST,
-  calculateAttackDamage,
-  getDualTypeEffectiveness,
-  hasStab,
-} from './elements';
+import { ELEMENT_LIST, ELEMENT_META, SYNERGY_THRESHOLD, isValidElementType } from './elements';
 import { CREATOR_CARD_ID, INITIAL_CARDS, OPPONENT_PRESETS, RARITY_META } from './cards';
 import { calculateCardCost } from './cardCost';
 import {
@@ -65,13 +59,18 @@ import {
   createHearthstoneMatch,
   endTurn,
   executeAttack,
+  getActiveSynergies,
   getEffectiveAttack,
-  getElementalBonus,
   getValidAttackTargets,
+  hasSynergy,
+  isOutOfResources,
+  makeHextechCrystalCard,
   playHandCard,
+  type BoardMinion,
+  type HandCard,
 } from './hearthstoneEngine';
 import { sanitizeDeckIds } from '../services/repository';
-import type { CombatantState, PlayerProfile } from './types';
+import type { CardDefinition, PlayerProfile } from './types';
 
 function makeTestProfile(overrides: Partial<PlayerProfile> = {}): PlayerProfile {
   return {
@@ -94,78 +93,47 @@ function makeTestProfile(overrides: Partial<PlayerProfile> = {}): PlayerProfile 
   };
 }
 
-test('Elemental matrix matches official spec (2 advantages per attacker, 2 weaknesses per defender)', () => {
-  for (const atk of ELEMENT_LIST) {
-    const rowValues = Object.values(EFFECTIVENESS_MATRIX[atk]);
-    const supers = rowValues.filter((v) => v === 1.5).length;
-    assert.equal(supers, 2, `${atk} should have exactly 2 offensive advantages (1.5x)`);
-  }
-  for (const def of ELEMENT_LIST) {
-    const incomingSupers = ELEMENT_LIST.filter((atk) => EFFECTIVENESS_MATRIX[atk][def] === 1.5).length;
-    assert.equal(incomingSupers, 2, `${def} should take 1.5x from exactly 2 types`);
-  }
-  // Light vs Dark mutual 1.5x note from spec
-  assert.equal(EFFECTIVENESS_MATRIX.sombra.clerigo, 1.5);
-  assert.equal(EFFECTIVENESS_MATRIX.clerigo.sombra, 1.5);
-});
+test('Single-type 4-class system (tanque, fisico, suporte, magia) and exact catalog type assignments', () => {
+  assert.deepEqual(ELEMENT_LIST, ['tanque', 'fisico', 'suporte', 'magia']);
+  assert.equal(SYNERGY_THRESHOLD, 2);
+  assert.equal(ELEMENT_META.tanque.label, 'Tanque');
+  assert.equal(ELEMENT_META.fisico.label, 'Físico');
+  assert.equal(ELEMENT_META.suporte.label, 'Suporte');
+  assert.equal(ELEMENT_META.magia.label, 'Magia');
 
-test('Dual type effectiveness applies 2.0x cap, 0.5x floor, and 1.125 -> 1.0x cross-neutral', () => {
-  // Caos vs Grind (1.5) + Mente (1.5) => 2.25 capped at 2.0
-  const doubleSuper = getDualTypeEffectiveness('caos', 'grind', 'mente');
-  assert.equal(doubleSuper.multiplier, 2.0);
-  assert.equal(doubleSuper.label, 'super');
+  assert.equal(isValidElementType('tanque'), true);
+  assert.equal(isValidElementType('fisico'), true);
+  assert.equal(isValidElementType('suporte'), true);
+  assert.equal(isValidElementType('magia'), true);
+  assert.equal(isValidElementType('caos'), false);
+  assert.equal(isValidElementType('hype'), false);
 
-  // Caos vs Chill (0.75) + Clérigo (0.75) => 0.5625 floored at 0.5
-  const doubleResist = getDualTypeEffectiveness('caos', 'chill', 'clerigo');
-  assert.equal(doubleResist.multiplier, 0.5);
-  assert.equal(doubleResist.label, 'resistido');
-
-  // Caos vs Grind (1.5) + Chill (0.75) => 1.125 treated as 1.0 neutro
-  const crossNeutral = getDualTypeEffectiveness('caos', 'grind', 'chill');
-  assert.equal(crossNeutral.multiplier, 1.0);
-  assert.equal(crossNeutral.label, 'neutro');
-});
-
-test('STAB +15% bonus applies when move type matches primary or secondary type', () => {
-  const renan = INITIAL_CARDS.find((c) => c.id === 'renan_sousa_t1')!;
-  const pinto = INITIAL_CARDS.find((c) => c.id === 'pinto_t1')!;
-  assert.equal(hasStab('sombra', renan), true);
-  assert.equal(hasStab('hype', renan), true);
-  assert.equal(hasStab('caos', renan), false);
-
-  const attacker: CombatantState = {
-    instanceId: 'a1',
-    card: renan,
-    stage: 1,
-    maxHp: renan.baseHp,
-    currentHp: renan.baseHp,
-    atk: renan.baseAtk,
-    def: renan.baseDef,
-    spd: renan.baseSpd,
-    shieldHp: 0,
-    atkBonusPct: 0,
-    defBonusPct: 0,
-    atkDebuffPct: 0,
-    defDebuffPct: 0,
-    adminGuardUsed: false,
-    turnsActive: 0,
-    autoHuntStacks: 0,
-    confusedTurns: 0,
-  };
-  const defender: CombatantState = {
-    ...attacker,
-    instanceId: 'd1',
-    card: pinto,
-    maxHp: pinto.baseHp,
-    currentHp: pinto.baseHp,
-    atk: pinto.baseAtk,
-    def: pinto.baseDef,
-    spd: pinto.baseSpd,
+  const expectedTypes: Record<string, string> = {
+    pinto_t1: 'tanque',
+    thomas_t1: 'tanque',
+    yago_t1: 'tanque',
+    jonathan_t1: 'fisico',
+    erick_gordao_t1: 'fisico',
+    daniel_frodo_t1: 'fisico',
+    victor_t1: 'fisico',
+    maga_t1: 'suporte',
+    matheus_jean_t1: 'suporte',
+    vinicius_cintra_t1: 'suporte',
+    davisao_t1: 'suporte',
+    matheux_t1: 'suporte',
+    renan_sousa_t1: 'magia',
+    juka_t1: 'magia',
+    rafael_foscolo_t1: 'magia',
+    [CREATOR_CARD_ID]: 'magia',
   };
 
-  const result = calculateAttackDamage(attacker, defender, 1, { ignorePassiveRandom: true });
-  assert.equal(result.isStab, true);
-  assert.ok(result.damage > 0);
+  for (const card of INITIAL_CARDS) {
+    assert.equal(card.primaryType, expectedTypes[card.id], `${card.id} must have expected single type`);
+    assert.equal('secondaryType' in card, false, `${card.id} must not have secondaryType`);
+    for (const move of card.moves) {
+      assert.equal(move.type, card.primaryType, `Move ${move.id} must match card primaryType`);
+    }
+  }
 });
 
 test('Evolution stages follow E1:1, E2:3, E3:7, E4:12 thresholds and are 100% cosmetic', () => {
@@ -181,6 +149,16 @@ test('Evolution stages follow E1:1, E2:3, E3:7, E4:12 thresholds and are 100% co
   assert.equal(next.nextStage, 2);
   assert.equal(next.remainingCopies, 1);
   assert.equal(next.canEvolveNow, false);
+
+  const readyToEvolve = getNextStageInfo(1, 3);
+  assert.equal(readyToEvolve.nextStage, 2);
+  assert.equal(readyToEvolve.remainingCopies, 0);
+  assert.equal(readyToEvolve.canEvolveNow, true);
+
+  const maxed = getNextStageInfo(4, 12);
+  assert.equal(maxed.nextStage, null);
+  assert.equal(maxed.remainingCopies, 0);
+  assert.equal(maxed.canEvolveNow, false);
 
   const card = INITIAL_CARDS.find((c) => c.baseAtk >= 3 && c.baseHp >= 3) ?? INITIAL_CARDS[0];
   const e1 = getScaledStats(card, 1);
@@ -400,7 +378,7 @@ test('Album filter preferences persist and sanitize invalid stored values safely
   saveAlbumPreferences(
     {
       search: 'juka',
-      typeFilter: 'chill',
+      typeFilter: 'magia',
       rarityFilter: 'rara',
       ownershipFilter: 'owned',
       gridCols: 3,
@@ -410,7 +388,7 @@ test('Album filter preferences persist and sanitize invalid stored values safely
 
   assert.deepEqual(loadAlbumPreferences(mockStorage), {
     search: 'juka',
-    typeFilter: 'chill',
+    typeFilter: 'magia',
     rarityFilter: 'rara',
     ownershipFilter: 'owned',
     gridCols: 3,
@@ -453,6 +431,40 @@ test('calculateCardCost formula and reduced Hearthstone card curve (ATK 1-6, HP 
   const cost1Cards = INITIAL_CARDS.filter((c) => c.cost === 1);
   assert.ok(cost1Cards.length >= 2, 'Catalog must include at least 2 cost-1 cards for Turn 1');
 
+  // Balance updates: Thomas (2/4, Custo 3, Provocar + Escudo), Matheus Jean (2/3, Custo 2), Enrico (3/3, Custo 3)
+  const thomasCard = INITIAL_CARDS.find((c) => c.id === 'thomas_t1')!;
+  assert.equal(thomasCard.baseAtk, 2);
+  assert.equal(thomasCard.baseHp, 4);
+  assert.equal(thomasCard.cost, 3);
+  assert.equal(thomasCard.hasTaunt, true);
+  assert.equal(thomasCard.hasShield, true);
+  assert.equal(thomasCard.primaryType, 'tanque');
+
+  const matheusJeanCard = INITIAL_CARDS.find((c) => c.id === 'matheus_jean_t1')!;
+  assert.equal(matheusJeanCard.baseAtk, 2);
+  assert.equal(matheusJeanCard.baseHp, 3);
+  assert.equal(matheusJeanCard.cost, 2);
+  assert.equal(matheusJeanCard.primaryType, 'suporte');
+
+  // Enrico (Tier 2 ficha oficial): 3/3 medium -> (3*1.0 + 3*0.75 + 1.5)/2.5 = 2.7 -> Custo 3
+  assert.equal(calculateCardCost(3, 3, 'medium'), 3);
+
+  // Fichas fechadas: Rafael Foscolo (1/4, light -> 4.75 pts -> custo 2, magia) e Erick Gordão (4/2, medium -> 7.0 pts -> custo 3, fisico)
+  const rafaelCard = INITIAL_CARDS.find((c) => c.id === 'rafael_foscolo_t1')!;
+  assert.equal(rafaelCard.baseAtk, 1);
+  assert.equal(rafaelCard.baseHp, 4);
+  assert.equal(rafaelCard.passiveTier, 'light');
+  assert.equal(rafaelCard.hasTaunt, true);
+  assert.equal(rafaelCard.primaryType, 'magia');
+  assert.equal(rafaelCard.cost, 2);
+
+  const erickCard = INITIAL_CARDS.find((c) => c.id === 'erick_gordao_t1')!;
+  assert.equal(erickCard.baseAtk, 4);
+  assert.equal(erickCard.baseHp, 2);
+  assert.equal(erickCard.passiveTier, 'medium');
+  assert.equal(erickCard.primaryType, 'fisico');
+  assert.equal(erickCard.cost, 3);
+
   assert.equal(toCompactAttack(1), 1);
   assert.equal(toCompactAttack(6), 6);
   assert.equal(toCompactAttack(98), 5);
@@ -462,54 +474,13 @@ test('calculateCardCost formula and reduced Hearthstone card curve (ATK 1-6, HP 
   assert.equal(toCompactHealth(116), 6);
 });
 
-test('Moves have no numeric power field and combat damage scales with attacker Attack and elemental multiplier', () => {
+test('Moves have no numeric power field and always use valid single-type values', () => {
   for (const card of INITIAL_CARDS) {
     for (const move of card.moves) {
       assert.equal('power' in (move as unknown as Record<string, unknown>), false, `Move ${move.id} must not have power`);
+      assert.equal(isValidElementType(move.type), true, `Move ${move.id} must use one of the 4 official types`);
     }
   }
-
-  const matheux = INITIAL_CARDS.find((c) => c.id === 'matheux_t1')!;
-  const pinto = INITIAL_CARDS.find((c) => c.id === 'pinto_t1')!;
-
-  const baseAttacker: CombatantState = {
-    instanceId: 'a1',
-    card: matheux,
-    stage: 1,
-    maxHp: matheux.baseHp,
-    currentHp: matheux.baseHp,
-    atk: matheux.baseAtk,
-    def: matheux.baseDef,
-    spd: matheux.baseSpd,
-    shieldHp: 0,
-    atkBonusPct: 0,
-    defBonusPct: 0,
-    atkDebuffPct: 0,
-    defDebuffPct: 0,
-    adminGuardUsed: false,
-    turnsActive: 0,
-    autoHuntStacks: 0,
-    confusedTurns: 0,
-  };
-  const boostedAttacker: CombatantState = {
-    ...baseAttacker,
-    atk: matheux.baseAtk + 40,
-  };
-  const defender: CombatantState = {
-    ...baseAttacker,
-    instanceId: 'd1',
-    card: pinto,
-    maxHp: pinto.baseHp,
-    currentHp: pinto.baseHp,
-    atk: pinto.baseAtk,
-    def: pinto.baseDef,
-    spd: pinto.baseSpd,
-  };
-
-  const baseRes = calculateAttackDamage(baseAttacker, defender, 0, { ignorePassiveRandom: true });
-  const boostedRes = calculateAttackDamage(boostedAttacker, defender, 0, { ignorePassiveRandom: true });
-  assert.ok(baseRes.damage > 0);
-  assert.ok(boostedRes.damage > baseRes.damage);
 });
 
 test('computeCardTilt maps pointer/touch coordinates to -18deg..+18deg and clamps bounds', () => {
@@ -640,10 +611,10 @@ test('Deck builder supports up to 8 cards, caps non-Mythic at min(2, owned) and 
   assert.equal(s.savedDecks.length, 1);
 });
 
-test('Hearthstone match enforces initial hand, Cristal Hextech, summoning sickness, Taunt, Hero block when enemy minions exist, simultaneous combat, +1 elemental bonus, and fatigue', () => {
-  const renan = INITIAL_CARDS.find((c) => c.id === 'renan_sousa_t1')!; // cost 1, 1/2
-  const davisao = INITIAL_CARDS.find((c) => c.id === 'davisao_t1')!; // cost 2, 2/3, mente
-  const maga = INITIAL_CARDS.find((c) => c.id === 'maga_t1')!; // cost 2, 1/4, chill (NON-TAUNT)
+test('Hearthstone match enforces initial hand, Cristal Hextech, summoning sickness, Taunt, Hero block when enemy minions exist, simultaneous combat without elemental bonus, and empty-deck no-draw without damage', () => {
+  const renan = INITIAL_CARDS.find((c) => c.id === 'renan_sousa_t1')!; // cost 1, 1/2, magia
+  const davisao = INITIAL_CARDS.find((c) => c.id === 'davisao_t1')!; // cost 2, 2/3, suporte
+  const maga = INITIAL_CARDS.find((c) => c.id === 'maga_t1')!; // cost 2, 1/4, suporte (NON-TAUNT)
   const pinto = INITIAL_CARDS.find((c) => c.id === 'pinto_t1')!; // cost 3, 2/5, tanque (TAUNT)
 
   // Player goes 2nd -> gets 4 cards + Cristal Hextech
@@ -698,9 +669,9 @@ test('Hearthstone match enforces initial hand, Cristal Hextech, summoning sickne
   assert.equal(match.enemy.board.length, 1);
   assert.equal(match.enemy.board[0].taunt, false);
 
-  match = endTurn(match); // player wakes Davisão, deck empty -> fatigue 1!
-  assert.ok(match.player.fatigueCount >= 1);
-  assert.ok(match.player.heroHp < 20);
+  match = endTurn(match); // player wakes Davisão, deck empty -> no draw, no extra Hero damage
+  assert.equal(match.player.deck.length, 0);
+  assert.equal(match.player.heroHp, 20);
   assert.equal(match.player.board[0].sleeping, false);
 
   // Even WITHOUT Taunt, Hero CANNOT be attacked while enemy has a minion on board!
@@ -735,9 +706,7 @@ test('Hearthstone match enforces initial hand, Cristal Hextech, summoning sickne
   assert.deepEqual(openHeroTargets.minionUids, []);
   match = executeAttack(match, davisaoUid, { type: 'hero' });
   assert.equal(match.enemy.heroHp, 20 - davisaoAtk);
-
-  // Elemental +1 bonus helper check: Chill (Juka) vs Tanque (Pinto) -> +1
-  assert.equal(getElementalBonus('chill', 'tanque'), 1);
+  assert.deepEqual(match.player.activeSynergies, []);
 });
 
 test('PvE AI chooses playable cards, blocks Hero attacks until board is clear, and ends turn cleanly', () => {
@@ -777,7 +746,7 @@ test('PvE AI chooses playable cards, blocks Hero attacks until board is clear, a
           charge: false,
           sleeping: false,
           hasAttackedThisTurn: false,
-          primaryType: 'mente',
+          primaryType: 'suporte',
           passiveName: 'P',
           passiveDesc: 'D',
           adminGuardUsed: false,
@@ -802,7 +771,7 @@ test('PvE AI chooses playable cards, blocks Hero attacks until board is clear, a
           charge: false,
           sleeping: false,
           hasAttackedThisTurn: false,
-          primaryType: 'mente',
+          primaryType: 'suporte',
           passiveName: 'P',
           passiveDesc: 'D',
           adminGuardUsed: false,
@@ -924,7 +893,6 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
           sleeping: false,
           hasAttackedThisTurn: false,
           primaryType: yago.primaryType,
-          secondaryType: yago.secondaryType,
           passiveName: yago.passiveName,
           passiveDesc: yago.passiveDesc,
           adminGuardUsed: false,
@@ -951,7 +919,7 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
   assert.equal(m.player.board[0].hp, thomas.baseHp, 'Shield must annul full 5 damage');
   assert.equal(m.player.board[0].shield, false, 'Shield must break after absorbing damage');
 
-  // 3. onTurnEnd: Matheus Jean heals self +1 HP, Maga heals Hero +1 HP
+  // 3. onTurnEnd: Matheus Jean (2/3) heals self +1 HP, Maga heals Hero +1 HP (+ 2+ Suporte synergy!)
   m = {
     ...m,
     activeSide: 'player',
@@ -967,14 +935,13 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
           cost: 2,
           attack: 2,
           hp: 1,
-          maxHp: 2,
+          maxHp: 3,
           shield: false,
           taunt: false,
           charge: false,
           sleeping: false,
           hasAttackedThisTurn: false,
           primaryType: matheusJean.primaryType,
-          secondaryType: matheusJean.secondaryType,
           passiveName: matheusJean.passiveName,
           passiveDesc: matheusJean.passiveDesc,
           adminGuardUsed: false,
@@ -995,7 +962,6 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
           sleeping: false,
           hasAttackedThisTurn: false,
           primaryType: maga.primaryType,
-          secondaryType: maga.secondaryType,
           passiveName: maga.passiveName,
           passiveDesc: maga.passiveDesc,
           adminGuardUsed: false,
@@ -1026,7 +992,8 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
     },
   };
   m = endTurn(m);
-  assert.equal(m.player.board[0].hp, 2, 'Matheus Jean heals +1 HP at turn end');
+  // Matheus Jean heals +1 from own passive (1->2) AND +1 from 2+ Suporte synergy (2->3) since he is wounded!
+  assert.equal(m.player.board[0].hp, 3, 'Matheus Jean heals +1 own passive +1 from 2+ Suporte synergy');
   assert.equal(m.player.heroHp, 16, 'Maga heals Hero +1 HP at turn end');
 
   // 4. onPlay: Vinícius Cintra heals wounded ally (+2 HP) OR Hero (+2 HP)
@@ -1186,7 +1153,6 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
           sleeping: false,
           hasAttackedThisTurn: false,
           primaryType: maga.primaryType,
-          secondaryType: maga.secondaryType,
           passiveName: maga.passiveName,
           passiveDesc: maga.passiveDesc,
           adminGuardUsed: false,
@@ -1203,7 +1169,7 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
   m = playHandCard(m, 'rn_1', () => 0.0);
   assert.equal(m.enemy.board[0].hp, 2, 'Renan base deals 1 damage to random enemy minion');
 
-  // Criador Mythic deals 1 AoE to ALL enemy minions + gains Shield
+  // Criador Mythic deals 1 AoE to ALL enemy minions + gains Shield (alone = 1 dmg)
   m = {
     ...m,
     player: {
@@ -1232,8 +1198,8 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
     enemy: {
       ...m.enemy,
       board: [
-        { ...m.enemy.board[0], uid: 'aoe_1', hp: 2, maxHp: 3, card: maga, primaryType: 'chill', secondaryType: 'mente' },
-        { ...m.enemy.board[0], uid: 'aoe_2', hp: 1, maxHp: 1, card: jonathan, primaryType: 'hype' },
+        { ...m.enemy.board[0], uid: 'aoe_1', hp: 2, maxHp: 3, card: maga, primaryType: 'suporte' },
+        { ...m.enemy.board[0], uid: 'aoe_2', hp: 1, maxHp: 1, card: jonathan, primaryType: 'fisico' },
       ],
     },
   };
@@ -1242,8 +1208,8 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
   assert.equal(m.enemy.board.length, 1, 'Criador 1 AoE kills 1 HP minion and damages 2 HP minion');
   assert.equal(m.enemy.board[0].hp, 1);
 
-  // 6. Dynamic passiveAtkBonus (Victor), onKill (Erick Gordão), +1 vs Grind/Tanque (Juka), and damage reduction / survive (Davisão, Rafael Foscolo, Pinto)
-  const victorHealthy = {
+  // 6. Dynamic passiveAtkBonus (Victor), onKill (Erick Gordão), and Rafael Foscolo (-1 vs Físico)
+  const victorHealthy: BoardMinion = {
     uid: 'v_1',
     card: victor,
     stage: 1 as const,
@@ -1258,7 +1224,6 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
     sleeping: false,
     hasAttackedThisTurn: false,
     primaryType: victor.primaryType,
-    secondaryType: victor.secondaryType,
     passiveName: victor.passiveName,
     passiveDesc: victor.passiveDesc,
     adminGuardUsed: false,
@@ -1267,7 +1232,7 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
   assert.equal(getEffectiveAttack(victorHealthy), 5, 'Victor at 3/5 HP (> 2.5) gets +1 ATK');
   assert.equal(getEffectiveAttack({ ...victorHealthy, hp: 2 }), 4, 'Victor at 2/5 HP (<= 2.5) loses +1 ATK');
 
-  // Erick Gordão (+1 ATK on kill) vs 1 HP enemy, and Juka (+1 vs Tanque)
+  // Erick Gordão (+1 ATK on kill) vs 3 HP enemy
   m = {
     ...m,
     activeSide: 'player',
@@ -1283,18 +1248,6 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
           hp: 2,
           maxHp: 2,
           primaryType: erickGordao.primaryType,
-          secondaryType: erickGordao.secondaryType,
-        },
-        {
-          ...victorHealthy,
-          uid: 'jk_1',
-          card: juka,
-          name: juka.name,
-          attack: 3,
-          hp: 4,
-          maxHp: 4,
-          primaryType: juka.primaryType,
-          secondaryType: juka.secondaryType,
         },
       ],
     },
@@ -1310,7 +1263,6 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
           hp: 3,
           maxHp: 4,
           primaryType: maga.primaryType,
-          secondaryType: maga.secondaryType,
         },
       ],
     },
@@ -1319,67 +1271,25 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
   assert.equal(m.enemy.board.length, 0);
   assert.equal(m.player.board[0].attack, 5, 'Erick Gordão gains +1 Attack after destroying enemy minion');
 
-  // Davisão (-1 from Caos/Hype), Rafael Foscolo (-1 from Caos), Pinto (+1 HP on surviving Caos/Hype)
+  // Rafael Foscolo (Guarda Hextech): receives -1 damage from Físico attackers (min 1)
   m = {
     ...m,
     activeSide: 'player',
     player: {
       ...m.player,
       board: [
-        { ...victorHealthy, uid: 'chaos_atk', card: thomas, attack: 3, hp: 4, maxHp: 4, primaryType: 'caos', secondaryType: 'tanque' },
+        { ...victorHealthy, uid: 'phys_atk', card: jonathan, attack: 3, hp: 2, maxHp: 2, primaryType: 'fisico' },
       ],
     },
     enemy: {
       ...m.enemy,
       board: [
-        { ...victorHealthy, uid: 'e_dav', card: davisao, attack: 1, hp: 3, maxHp: 3, primaryType: 'mente', secondaryType: 'grind' },
-        { ...victorHealthy, uid: 'e_raf', card: rafael, attack: 1, hp: 4, maxHp: 4, taunt: true, primaryType: 'tanque', secondaryType: 'chill' },
-        { ...victorHealthy, uid: 'e_pin', card: pinto, attack: 1, hp: 5, maxHp: 5, taunt: true, primaryType: 'tanque', secondaryType: 'chill' },
+        { ...victorHealthy, uid: 'e_raf', card: rafael, attack: 1, hp: 4, maxHp: 4, taunt: true, primaryType: 'magia' },
       ],
     },
   };
-  // Thomas (3 ATK, Caos) hits Taunt Rafael Foscolo (4 HP): -1 Guarda = 2 dmg -> Rafael at 2 HP!
-  m = executeAttack(m, 'chaos_atk', { type: 'minion', uid: 'e_raf' });
-  assert.equal(m.enemy.board.find((b) => b.uid === 'e_raf')?.hp, 2);
-
-  // Davisão (-1 from Caos/Hype): 2 ATK Caos + 1 elem vs Mente = 3 raw - 1 Garrafinha = 2 dmg -> 1 HP!
-  m = {
-    ...m,
-    player: {
-      ...m.player,
-      board: [
-        { ...victorHealthy, uid: 'chaos_atk_dav', card: thomas, attack: 2, hp: 4, maxHp: 4, primaryType: 'caos', secondaryType: 'tanque' },
-      ],
-    },
-    enemy: {
-      ...m.enemy,
-      board: [
-        { ...victorHealthy, uid: 'e_dav_only', card: davisao, attack: 1, hp: 3, maxHp: 3, primaryType: 'mente', secondaryType: 'grind' },
-      ],
-    },
-  };
-  m = executeAttack(m, 'chaos_atk_dav', { type: 'minion', uid: 'e_dav_only' });
-  assert.equal(m.enemy.board[0].hp, 1, 'Davisão reduces 3 Caos damage by 1 (3 - 1 = 2 dmg -> 1 HP)');
-
-  // Juka (3 ATK, Chill) hits Taunt Pinto (5 HP, Tanque): 3 + 1 Elem + 1 Juka = 5 dmg -> lethal!
-  // Let's test Pinto surviving Caos attack (3 ATK Thomas -> 5 - 3 = 2, then Projeto Shape heals +1 HP -> 3 HP!)
-  m = {
-    ...m,
-    player: {
-      ...m.player,
-      board: [
-        { ...victorHealthy, uid: 'chaos_atk2', card: thomas, attack: 3, hp: 4, maxHp: 4, primaryType: 'caos', secondaryType: 'tanque' },
-      ],
-    },
-    enemy: {
-      ...m.enemy,
-      board: [
-        { ...victorHealthy, uid: 'e_pin', card: pinto, attack: 1, hp: 5, maxHp: 5, taunt: true, primaryType: 'tanque', secondaryType: 'chill' },
-      ],
-    },
-  };
-  m = executeAttack(m, 'chaos_atk2', { type: 'minion', uid: 'e_pin' });
-  assert.equal(m.enemy.board[0].hp, 3, 'Pinto survives 3 Chaos damage and heals +1 HP (5 - 3 + 1 = 3)');
+  m = executeAttack(m, 'phys_atk', { type: 'minion', uid: 'e_raf' });
+  assert.equal(m.enemy.board[0].hp, 2, 'Rafael Foscolo reduces 3 Físico damage by 1 (3 - 1 = 2 dmg -> 2 HP)');
 
   // 7. Yago fatalPrevented 1x per match -> leaves 1 HP + Shield
   m = {
@@ -1388,16 +1298,16 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
     player: {
       ...m.player,
       board: [
-        { ...victorHealthy, uid: 'big_1', card: criador, attack: 6, hp: 7, maxHp: 7, primaryType: 'sombra', secondaryType: 'hype' },
-        { ...victorHealthy, uid: 'big_2', card: criador, attack: 6, hp: 7, maxHp: 7, primaryType: 'sombra', secondaryType: 'hype' },
-        { ...victorHealthy, uid: 'big_3', card: criador, attack: 6, hp: 7, maxHp: 7, primaryType: 'sombra', secondaryType: 'hype' },
+        { ...victorHealthy, uid: 'big_1', card: criador, attack: 6, hp: 7, maxHp: 7, primaryType: 'magia' },
+        { ...victorHealthy, uid: 'big_2', card: criador, attack: 6, hp: 7, maxHp: 7, primaryType: 'magia' },
+        { ...victorHealthy, uid: 'big_3', card: criador, attack: 6, hp: 7, maxHp: 7, primaryType: 'magia' },
       ],
     },
     enemy: {
       ...m.enemy,
       adminGuardUsed: false,
       board: [
-        { ...victorHealthy, uid: 'e_yago', card: yago, attack: 2, hp: 4, maxHp: 6, taunt: true, primaryType: 'sombra', secondaryType: 'tanque' },
+        { ...victorHealthy, uid: 'e_yago', card: yago, attack: 2, hp: 4, maxHp: 6, taunt: true, primaryType: 'tanque' },
       ],
     },
   };
@@ -1563,3 +1473,857 @@ test('Rarity system uses ONLY the 5 official rarities and excludes mitica from p
 });
 
 
+
+function makeMinion(
+  card: CardDefinition,
+  uid: string,
+  overrides: Partial<BoardMinion> = {}
+): BoardMinion {
+  return {
+    uid,
+    card,
+    stage: 1,
+    name: card.name,
+    cost: card.cost,
+    attack: card.baseAtk,
+    hp: card.baseHp,
+    maxHp: card.baseHp,
+    shield: Boolean(card.hasShield),
+    taunt: Boolean(card.hasTaunt || card.primaryType === 'tanque'),
+    charge: Boolean(card.hasCharge),
+    sleeping: false,
+    hasAttackedThisTurn: false,
+    primaryType: card.primaryType,
+    passiveName: card.passiveName,
+    passiveDesc: card.passiveDesc,
+    adminGuardUsed: false,
+    autoHuntStacks: 0,
+    tankSynergyUsedThisTurn: false,
+    ...overrides,
+  };
+}
+
+function makeHandCardFromDef(card: CardDefinition, uid: string): HandCard {
+  return {
+    uid,
+    isCoin: false,
+    cost: card.cost,
+    card,
+    stage: 1,
+    name: card.name,
+    attack: card.baseAtk,
+    hp: card.baseHp,
+    taunt: Boolean(card.hasTaunt || card.primaryType === 'tanque'),
+    shield: Boolean(card.hasShield),
+    charge: Boolean(card.hasCharge),
+    primaryType: card.primaryType,
+    passiveName: card.passiveName,
+    passiveDesc: card.passiveDesc,
+  };
+}
+
+test('2+ Tanque synergy reduces first incoming attack per turn by 1 (min 1, shield still annuls) and deactivates below 2', () => {
+  const pinto = INITIAL_CARDS.find((c) => c.id === 'pinto_t1')!; // tanque 2/5
+  const thomas = INITIAL_CARDS.find((c) => c.id === 'thomas_t1')!; // tanque 2/4 shield
+  const jonathan = INITIAL_CARDS.find((c) => c.id === 'jonathan_t1')!; // fisico 2/1
+  const maga = INITIAL_CARDS.find((c) => c.id === 'maga_t1')!; // suporte 1/4
+
+  let m = createHearthstoneMatch({
+    playerCards: [{ card: jonathan, stage: 1 }],
+    enemyCards: [{ card: pinto, stage: 1 }],
+    playerGoesFirst: true,
+    rng: () => 0.1,
+  });
+
+  // Enemy controls 2 Tanks (Pinto without shield, Thomas with shield) -> 2+ Tanque ACTIVE
+  const enemyBoard = [
+    makeMinion(pinto, 'e_pinto', { hp: 5, maxHp: 5, shield: false }),
+    makeMinion(thomas, 'e_thomas', { hp: 4, maxHp: 4, shield: true }),
+  ];
+  assert.deepEqual(getActiveSynergies(enemyBoard), ['tanque']);
+  assert.equal(hasSynergy(enemyBoard, 'tanque'), true);
+
+  m = {
+    ...m,
+    activeSide: 'player',
+    player: {
+      ...m.player,
+      board: [
+        makeMinion(maga, 'p_atk1', { attack: 3, hp: 5, maxHp: 5 }),
+        makeMinion(maga, 'p_atk2', { attack: 2, hp: 5, maxHp: 5 }),
+        makeMinion(maga, 'p_atk3', { attack: 1, hp: 5, maxHp: 5 }),
+      ],
+    },
+    enemy: {
+      ...m.enemy,
+      deck: [makeHandCardFromDef(maga, 'e_d1')],
+      board: enemyBoard,
+      activeSynergies: getActiveSynergies(enemyBoard),
+    },
+  };
+
+  // 1st incoming attack on Pinto (3 ATK): reduced by 1 -> 2 dmg (5 -> 3 HP)
+  m = executeAttack(m, 'p_atk1', { type: 'minion', uid: 'e_pinto' });
+  assert.equal(m.enemy.board.find((b) => b.uid === 'e_pinto')?.hp, 3);
+  assert.deepEqual(m.enemy.activeSynergies, ['tanque']);
+
+  // 2nd incoming attack on Pinto SAME turn (2 ATK): full 2 dmg (3 -> 1 HP)
+  m = executeAttack(m, 'p_atk2', { type: 'minion', uid: 'e_pinto' });
+  assert.equal(m.enemy.board.find((b) => b.uid === 'e_pinto')?.hp, 1);
+
+  // Attack on Thomas WITH Shield (1 ATK): Escudo annuls completely (0 dmg, breaks shield)
+  m = executeAttack(m, 'p_atk3', { type: 'minion', uid: 'e_thomas' });
+  assert.equal(m.enemy.board.find((b) => b.uid === 'e_thomas')?.hp, 4);
+  assert.equal(m.enemy.board.find((b) => b.uid === 'e_thomas')?.shield, false);
+
+  // Advance round (reset per-turn tank guard): 1 ATK on Thomas (min 1 dmg -> 3 HP), then kill Pinto -> drops below 2 Tanks!
+  m = endTurn(m); // enemy turn
+  m = { ...m, player: { ...m.player, deck: [makeHandCardFromDef(maga, 'p_d1')] } };
+  m = endTurn(m); // player turn again -> tankSynergyUsedThisTurn reset!
+
+  // 1 ATK on Thomas (no shield now): min 1 damage applies -> 4 -> 3 HP
+  m = {
+    ...m,
+    player: {
+      ...m.player,
+      board: [
+        makeMinion(maga, 'p_min1', { attack: 1, hp: 5, maxHp: 5 }),
+        makeMinion(maga, 'p_kill', { attack: 3, hp: 5, maxHp: 5 }),
+        makeMinion(maga, 'p_after', { attack: 2, hp: 5, maxHp: 5 }),
+      ],
+    },
+  };
+  m = executeAttack(m, 'p_min1', { type: 'minion', uid: 'e_thomas' });
+  assert.equal(m.enemy.board.find((b) => b.uid === 'e_thomas')?.hp, 3, 'Minimum 1 damage enforced');
+
+  // Kill Pinto (1 HP) with p_kill (3 ATK -> -1 tank = 2 dmg -> lethal!)
+  m = executeAttack(m, 'p_kill', { type: 'minion', uid: 'e_pinto' });
+  assert.equal(m.enemy.board.length, 1);
+  assert.deepEqual(m.enemy.activeSynergies, [], '2+ Tanque synergy deactivates when count drops below 2');
+
+  // Next turn, Thomas alone (1 Tank) receives full 2 ATK with NO reduction (3 -> 1 HP)
+  m = { ...m, enemy: { ...m.enemy, deck: [makeHandCardFromDef(maga, 'e_d2')] } };
+  m = endTurn(m);
+  m = { ...m, player: { ...m.player, deck: [makeHandCardFromDef(maga, 'p_d2')] } };
+  m = endTurn(m);
+  m = executeAttack(m, 'p_after', { type: 'minion', uid: 'e_thomas' });
+  assert.equal(m.enemy.board[0].hp, 1, 'With only 1 Tank, no -1 reduction applies');
+});
+
+test('2+ Físico synergy grants +1 ATK only when attacking and deactivates below 2', () => {
+  const jonathan = INITIAL_CARDS.find((c) => c.id === 'jonathan_t1')!; // fisico 2/1
+  const erick = INITIAL_CARDS.find((c) => c.id === 'erick_gordao_t1')!; // fisico 4/2
+  const maga = INITIAL_CARDS.find((c) => c.id === 'maga_t1')!; // suporte 1/4
+
+  let m = createHearthstoneMatch({
+    playerCards: [{ card: jonathan, stage: 1 }],
+    enemyCards: [{ card: maga, stage: 1 }],
+    playerGoesFirst: true,
+    rng: () => 0.1,
+  });
+
+  // Player plays 1st Físico (Jonathan) -> synergy inactive
+  m = {
+    ...m,
+    activeSide: 'player',
+    player: {
+      ...m.player,
+      mana: 10,
+      hand: [makeHandCardFromDef(jonathan, 'h_j1'), makeHandCardFromDef(erick, 'h_e1')],
+      board: [],
+    },
+    enemy: {
+      ...m.enemy,
+      board: [makeMinion(maga, 'e_m1', { attack: 1, hp: 4, maxHp: 4 })],
+    },
+  };
+  m = playHandCard(m, 'h_j1');
+  assert.deepEqual(m.player.activeSynergies, []);
+
+  // Play 2nd Físico (Erick) -> 2+ Físico ACTIVE!
+  m = playHandCard(m, 'h_e1');
+  assert.deepEqual(m.player.activeSynergies, ['fisico']);
+
+  // Jonathan (2 base ATK) attacks enemy Maga (4 HP) with +1 Físico synergy -> deals 3 damage (4 -> 1 HP)!
+  // Jonathan (1 HP) dies to Maga's 1 ATK retaliation -> player drops to 1 Físico -> synergy DEACTIVATES!
+  m = executeAttack(m, 'h_j1', { type: 'minion', uid: 'e_m1' });
+  assert.equal(m.enemy.board[0].hp, 1, '2+ Físico grants +1 ATK on attack (2 + 1 = 3 dmg)');
+  assert.equal(m.player.board.length, 1);
+  assert.deepEqual(m.player.activeSynergies, [], '2+ Físico deactivates when falling to 1 Físico');
+
+  // Verify 2+ Físico does NOT boost defending retaliation damage:
+  m = {
+    ...m,
+    activeSide: 'enemy',
+    player: {
+      ...m.player,
+      board: [
+        makeMinion(jonathan, 'p_f1', { attack: 2, hp: 5, maxHp: 5 }),
+        makeMinion(erick, 'p_f2', { attack: 4, hp: 5, maxHp: 5 }),
+      ],
+      activeSynergies: ['fisico'],
+    },
+    enemy: {
+      ...m.enemy,
+      board: [makeMinion(maga, 'e_atk', { attack: 1, hp: 5, maxHp: 5 })],
+    },
+  };
+  // Enemy attacks player's Jonathan (2 ATK): retaliation must be base 2 (NOT 3)!
+  m = executeAttack(m, 'e_atk', { type: 'minion', uid: 'p_f1' });
+  assert.equal(m.enemy.board[0].hp, 3, '2+ Físico must NOT grant +1 ATK when defending');
+
+  // Verify 2+ Físico also grants +1 ATK when attacking enemy Hero directly:
+  m = {
+    ...m,
+    activeSide: 'player',
+    enemy: { ...m.enemy, heroHp: 20, board: [] },
+    player: {
+      ...m.player,
+      board: [
+        makeMinion(jonathan, 'p_f1', { attack: 2, hp: 5, maxHp: 5 }),
+        makeMinion(erick, 'p_f2', { attack: 4, hp: 5, maxHp: 5 }),
+      ],
+      activeSynergies: ['fisico'],
+    },
+  };
+  m = executeAttack(m, 'p_f1', { type: 'hero' });
+  assert.equal(m.enemy.heroHp, 17, '2+ Físico adds +1 ATK on Hero attack (2 + 1 = 3 dmg)');
+});
+
+test('2+ Suporte synergy heals most wounded ally (or Hero if all full) at owner turn end and deactivates below 2', () => {
+  const davisao = INITIAL_CARDS.find((c) => c.id === 'davisao_t1')!; // suporte
+  const vinicius = INITIAL_CARDS.find((c) => c.id === 'vinicius_cintra_t1')!; // suporte
+  const pinto = INITIAL_CARDS.find((c) => c.id === 'pinto_t1')!; // tanque 2/5
+  const renan = INITIAL_CARDS.find((c) => c.id === 'renan_sousa_t1')!;
+
+  let m = createHearthstoneMatch({
+    playerCards: [{ card: davisao, stage: 1 }],
+    enemyCards: [{ card: renan, stage: 1 }],
+    playerGoesFirst: true,
+    rng: () => 0.1,
+  });
+
+  // Case A: 2 Suporte + 1 wounded ally -> heals most wounded ally +1 HP
+  const boardWithWounded = [
+    makeMinion(davisao, 'p_s1', { hp: 3, maxHp: 3 }),
+    makeMinion(vinicius, 'p_s2', { hp: 3, maxHp: 3 }),
+    makeMinion(pinto, 'p_tank', { hp: 2, maxHp: 5 }),
+  ];
+  m = {
+    ...m,
+    activeSide: 'player',
+    player: {
+      ...m.player,
+      heroHp: 15,
+      board: boardWithWounded,
+      activeSynergies: getActiveSynergies(boardWithWounded),
+    },
+    enemy: { ...m.enemy, deck: [makeHandCardFromDef(renan, 'e_d1')] },
+  };
+  assert.deepEqual(m.player.activeSynergies, ['suporte']);
+  m = endTurn(m);
+  assert.equal(m.player.board.find((b) => b.uid === 'p_tank')?.hp, 3, '2+ Suporte heals wounded ally +1 HP');
+  assert.equal(m.player.heroHp, 15, 'Hero not healed when an ally was wounded');
+
+  // Case B: 2 Suporte and ALL allies full HP -> heals Hero +1 HP
+  m = {
+    ...m,
+    activeSide: 'player',
+    player: {
+      ...m.player,
+      heroHp: 15,
+      board: [
+        makeMinion(davisao, 'p_s1', { hp: 3, maxHp: 3 }),
+        makeMinion(vinicius, 'p_s2', { hp: 3, maxHp: 3 }),
+      ],
+    },
+    enemy: { ...m.enemy, deck: [makeHandCardFromDef(renan, 'e_d2')] },
+  };
+  m = endTurn(m);
+  assert.equal(m.player.heroHp, 16, '2+ Suporte heals Hero +1 HP when no ally is wounded');
+
+  // Case C: Drops to 1 Suporte -> synergy deactivates, NO heal at end of turn
+  m = {
+    ...m,
+    activeSide: 'player',
+    player: {
+      ...m.player,
+      heroHp: 15,
+      board: [makeMinion(davisao, 'p_s1', { hp: 2, maxHp: 3 })],
+    },
+    enemy: { ...m.enemy, deck: [makeHandCardFromDef(renan, 'e_d3')] },
+  };
+  m = endTurn(m);
+  assert.deepEqual(m.player.activeSynergies, []);
+  assert.equal(m.player.board[0].hp, 2, '1 Suporte does not trigger 2+ Suporte heal');
+  assert.equal(m.player.heroHp, 15);
+});
+
+test('2+ Magia synergy adds +1 entry damage (or 1 Hero dmg if no entry damage) and deactivates below 2', () => {
+  const renan = INITIAL_CARDS.find((c) => c.id === 'renan_sousa_t1')!; // magia, entry 1 dmg
+  const rafael = INITIAL_CARDS.find((c) => c.id === 'rafael_foscolo_t1')!; // magia, NO entry dmg
+  const criador = INITIAL_CARDS.find((c) => c.id === CREATOR_CARD_ID)!; // magia, entry 1 AoE
+  const pinto = INITIAL_CARDS.find((c) => c.id === 'pinto_t1')!; // tanque 2/5
+
+  let m = createHearthstoneMatch({
+    playerCards: [{ card: renan, stage: 1 }],
+    enemyCards: [{ card: pinto, stage: 1 }],
+    playerGoesFirst: true,
+    rng: () => 0.1,
+  });
+
+  // 1st Magia (Renan alone): synergy NOT active -> deals base 1 dmg
+  m = {
+    ...m,
+    activeSide: 'player',
+    player: {
+      ...m.player,
+      mana: 10,
+      hand: [
+        makeHandCardFromDef(renan, 'h_r1'),
+        makeHandCardFromDef(renan, 'h_r2'),
+        makeHandCardFromDef(rafael, 'h_rf1'),
+      ],
+      board: [],
+    },
+    enemy: {
+      ...m.enemy,
+      heroHp: 20,
+      board: [makeMinion(pinto, 'e_p1', { hp: 5, maxHp: 5 })],
+    },
+  };
+  m = playHandCard(m, 'h_r1', () => 0.0);
+  assert.deepEqual(m.player.activeSynergies, []);
+  assert.equal(m.enemy.board[0].hp, 4, '1st Magia deals base 1 entry damage');
+
+  // 2nd Magia (Renan with entry damage): 2+ Magia ACTIVE -> deals 1 + 1 = 2 entry damage!
+  m = playHandCard(m, 'h_r2', () => 0.0);
+  assert.deepEqual(m.player.activeSynergies, ['magia']);
+  assert.equal(m.enemy.board[0].hp, 2, '2nd Magia deals 1 + 1 = 2 entry damage');
+
+  // 3rd Magia WITHOUT entry damage (Rafael Foscolo): 2+ Magia ACTIVE -> deals 1 damage to enemy Hero!
+  m = playHandCard(m, 'h_rf1', () => 0.0);
+  assert.equal(m.enemy.heroHp, 19, 'Magia without entry damage deals 1 damage to enemy Hero under 2+ Magia');
+
+  // Criador Mythic entering with another Magia ally -> AoE deals 1 + 1 = 2 damage to all enemies!
+  m = {
+    ...m,
+    player: {
+      ...m.player,
+      mana: 10,
+      board: [makeMinion(rafael, 'p_rf_exist')],
+      hand: [makeHandCardFromDef(criador, 'h_cr1')],
+    },
+    enemy: {
+      ...m.enemy,
+      board: [
+        makeMinion(pinto, 'e_a1', { hp: 5, maxHp: 5 }),
+        makeMinion(pinto, 'e_a2', { hp: 2, maxHp: 5 }),
+      ],
+    },
+  };
+  m = playHandCard(m, 'h_cr1');
+  assert.deepEqual(m.player.activeSynergies, ['magia']);
+  assert.equal(m.enemy.board.length, 1, 'Criador with 2+ Magia deals 2 AoE (kills 2 HP enemy)');
+  assert.equal(m.enemy.board[0].hp, 3, 'Criador with 2+ Magia reduces 5 HP enemy to 3 HP');
+
+  // Drop back to 0 Magia on board -> playing Rafael alone does NOT ping Hero
+  m = {
+    ...m,
+    player: {
+      ...m.player,
+      mana: 10,
+      board: [],
+      hand: [makeHandCardFromDef(rafael, 'h_rf_solo')],
+    },
+    enemy: { ...m.enemy, heroHp: 20, board: [] },
+  };
+  m = playHandCard(m, 'h_rf_solo');
+  assert.deepEqual(m.player.activeSynergies, []);
+  assert.equal(m.enemy.heroHp, 20, 'Solo Magia without entry damage does NOT ping Hero');
+});
+
+test('Refactored passives (leonardo_ceschin, davisao, pinto, juka) trigger accurately on field synergy', () => {
+  const davisao = INITIAL_CARDS.find((c) => c.id === 'davisao_t1')!; // suporte
+  const pinto = INITIAL_CARDS.find((c) => c.id === 'pinto_t1')!; // tanque
+  const juka = INITIAL_CARDS.find((c) => c.id === 'juka_t1')!; // magia
+  const renan = INITIAL_CARDS.find((c) => c.id === 'renan_sousa_t1')!; // magia
+  const thomas = INITIAL_CARDS.find((c) => c.id === 'thomas_t1')!; // tanque
+  const jonathan = INITIAL_CARDS.find((c) => c.id === 'jonathan_t1')!; // fisico
+  const maga = INITIAL_CARDS.find((c) => c.id === 'maga_t1')!; // suporte
+
+  // Official Tier 2 definition for Leonardo Ceschin (tanque 1/4, Provocar, +1 HP if Tanque/Suporte ally on board)
+  const leonardoCeschin: CardDefinition = {
+    id: 'leonardo_ceschin_t2',
+    seasonId: 't1-palheimmon',
+    characterSlug: 'leonardo_ceschin',
+    name: 'Leonardo Ceschin',
+    subtitle: 'Diplomata do Grupo',
+    rarity: 'comum',
+    isPromo: false,
+    isTier1Base: false,
+    primaryType: 'tanque',
+    baseAtk: 1,
+    baseHp: 4,
+    baseDef: 80,
+    baseSpd: 65,
+    passiveTier: 'light',
+    cost: calculateCardCost(1, 4, 'light'), // 2
+    hasTaunt: true,
+    passiveName: 'Paz Sim, Violência Não',
+    passiveDesc: 'Provocar. Entrada: se houver outro aliado Tanque ou Suporte em campo, ganha +1 de Vida.',
+    moves: [],
+    artStyleKey: 'leonardo_ceschin',
+    lore: 'Diplomata sensato do grupo.',
+  };
+
+  let m = createHearthstoneMatch({
+    playerCards: [{ card: davisao, stage: 1 }],
+    enemyCards: [{ card: pinto, stage: 1 }],
+    playerGoesFirst: true,
+    rng: () => 0.1,
+  });
+
+  // 1. Leonardo Ceschin: alone (or with Físico only) -> stays 1/4; with Suporte/Tanque -> becomes 1/5!
+  m = {
+    ...m,
+    activeSide: 'player',
+    player: {
+      ...m.player,
+      mana: 10,
+      board: [makeMinion(jonathan, 'p_fis')],
+      hand: [makeHandCardFromDef(leonardoCeschin, 'h_leo1')],
+    },
+  };
+  m = playHandCard(m, 'h_leo1');
+  assert.equal(m.player.board.find((b) => b.uid === 'h_leo1')?.taunt, true);
+  assert.equal(m.player.board.find((b) => b.uid === 'h_leo1')?.hp, 4, 'Leonardo does NOT gain +1 HP with only Físico ally');
+
+  m = {
+    ...m,
+    player: {
+      ...m.player,
+      mana: 10,
+      board: [makeMinion(maga, 'p_sup')],
+      hand: [makeHandCardFromDef(leonardoCeschin, 'h_leo2')],
+    },
+  };
+  m = playHandCard(m, 'h_leo2');
+  assert.equal(m.player.board.find((b) => b.uid === 'h_leo2')?.hp, 5, 'Leonardo gains +1 HP with Suporte ally');
+  assert.equal(m.player.board.find((b) => b.uid === 'h_leo2')?.maxHp, 5);
+
+  // 2. Davisão: prioritizes wounded Tanque/Físico (+1 HP/maxHp); else first Tanque/Físico; else heals Hero +1 HP
+  m = {
+    ...m,
+    player: {
+      ...m.player,
+      mana: 10,
+      heroHp: 15,
+      board: [
+        makeMinion(thomas, 'p_t_full', { hp: 4, maxHp: 4 }),
+        makeMinion(jonathan, 'p_f_wounded', { hp: 1, maxHp: 3 }),
+      ],
+      hand: [makeHandCardFromDef(davisao, 'h_dav1')],
+    },
+  };
+  m = playHandCard(m, 'h_dav1');
+  assert.equal(m.player.board.find((b) => b.uid === 'p_f_wounded')?.hp, 2, 'Davisão prioritizes wounded Físico/Tanque');
+  assert.equal(m.player.board.find((b) => b.uid === 'p_f_wounded')?.maxHp, 4);
+  assert.equal(m.player.board.find((b) => b.uid === 'p_t_full')?.hp, 4);
+
+  // When no Tanque/Físico is wounded, picks first in line
+  m = {
+    ...m,
+    player: {
+      ...m.player,
+      mana: 10,
+      heroHp: 15,
+      board: [
+        makeMinion(thomas, 'p_t_first', { hp: 4, maxHp: 4 }),
+        makeMinion(jonathan, 'p_f_second', { hp: 1, maxHp: 1 }),
+      ],
+      hand: [makeHandCardFromDef(davisao, 'h_dav2')],
+    },
+  };
+  m = playHandCard(m, 'h_dav2');
+  assert.equal(m.player.board.find((b) => b.uid === 'p_t_first')?.hp, 5, 'Davisão buffs first Tanque/Físico when none wounded');
+  assert.equal(m.player.board.find((b) => b.uid === 'p_t_first')?.maxHp, 5);
+
+  // When no Tanque/Físico on board, heals Hero +1 HP
+  m = {
+    ...m,
+    player: {
+      ...m.player,
+      mana: 10,
+      heroHp: 15,
+      board: [makeMinion(maga, 'p_maga_only')],
+      hand: [makeHandCardFromDef(davisao, 'h_dav3')],
+    },
+  };
+  m = playHandCard(m, 'h_dav3');
+  assert.equal(m.player.heroHp, 16, 'Davisão heals Hero +1 HP when no Tanque/Físico ally is on board');
+
+  // 3. Pinto: Provocar; when surviving an attack, heals +1 HP ONLY if a Suporte ally is on board
+  m = {
+    ...m,
+    activeSide: 'player',
+    player: {
+      ...m.player,
+      board: [makeMinion(jonathan, 'p_hit1', { attack: 3, hp: 5, maxHp: 5 })],
+    },
+    enemy: {
+      ...m.enemy,
+      board: [
+        makeMinion(pinto, 'e_pinto', { hp: 5, maxHp: 5, taunt: true }),
+        makeMinion(maga, 'e_sup'),
+      ],
+    },
+  };
+  m = executeAttack(m, 'p_hit1', { type: 'minion', uid: 'e_pinto' });
+  assert.equal(m.enemy.board.find((b) => b.uid === 'e_pinto')?.hp, 3, 'Pinto survives 3 dmg (5-3=2) and heals +1 HP (3) with Suporte ally');
+
+  // Without Suporte ally, Pinto does NOT heal on surviving attack
+  m = {
+    ...m,
+    activeSide: 'player',
+    player: {
+      ...m.player,
+      board: [makeMinion(jonathan, 'p_hit2', { attack: 3, hp: 5, maxHp: 5 })],
+    },
+    enemy: {
+      ...m.enemy,
+      board: [makeMinion(pinto, 'e_pinto_solo', { hp: 5, maxHp: 5, taunt: true })],
+    },
+  };
+  m = executeAttack(m, 'p_hit2', { type: 'minion', uid: 'e_pinto_solo' });
+  assert.equal(m.enemy.board[0].hp, 2, 'Pinto does NOT heal without Suporte ally (5-3=2)');
+
+  // 4. Juka: Entrada deals 2 (+1 from 2+ Magia synergy = 3) to random enemy if another Magia ally is on board; 0 if alone
+  m = {
+    ...m,
+    activeSide: 'player',
+    player: {
+      ...m.player,
+      mana: 10,
+      board: [],
+      hand: [makeHandCardFromDef(juka, 'h_juka_solo')],
+    },
+    enemy: {
+      ...m.enemy,
+      board: [makeMinion(pinto, 'e_target', { hp: 5, maxHp: 5 })],
+    },
+  };
+  m = playHandCard(m, 'h_juka_solo', () => 0.0);
+  assert.equal(m.enemy.board[0].hp, 5, 'Juka alone deals 0 entry damage');
+
+  // With another Magia ally (Renan) already on board -> triggers Juka (2) + 2+ Magia synergy (+1) = 3 dmg!
+  m = {
+    ...m,
+    player: {
+      ...m.player,
+      mana: 10,
+      board: [makeMinion(renan, 'p_renan_ally')],
+      hand: [makeHandCardFromDef(juka, 'h_juka_syn')],
+    },
+    enemy: {
+      ...m.enemy,
+      board: [makeMinion(pinto, 'e_target2', { hp: 5, maxHp: 5 })],
+    },
+  };
+  m = playHandCard(m, 'h_juka_syn', () => 0.0);
+  assert.deepEqual(m.player.activeSynergies, ['magia']);
+  assert.equal(m.enemy.board[0].hp, 2, 'Juka with Magia ally deals 2 + 1 (2+ Magia synergy) = 3 damage (5 -> 2 HP)');
+});
+
+test('Arena defeat rules: Hero HP <= 0 and immediate defeat on empty board, empty hand, and empty deck', () => {
+  const bySlug = (slug: string, promo = false) =>
+    INITIAL_CARDS.find((c) => c.characterSlug === slug && Boolean(c.isPromo) === promo)!;
+
+  const jonathan = bySlug('jonathan');
+  const renan = bySlug('renan_sousa', false);
+  const pinto = bySlug('pinto');
+  const yago = bySlug('yago');
+
+  const makeMinion = (card: CardDefinition, uid: string, overrides: Partial<BoardMinion> = {}): BoardMinion => ({
+    uid,
+    card,
+    stage: 1,
+    name: card.name,
+    cost: card.cost,
+    attack: card.baseAtk,
+    hp: card.baseHp,
+    maxHp: card.baseHp,
+    shield: Boolean(card.hasShield),
+    taunt: Boolean(card.hasTaunt || card.primaryType === 'tanque'),
+    charge: Boolean(card.hasCharge),
+    sleeping: false,
+    hasAttackedThisTurn: false,
+    primaryType: card.primaryType,
+    passiveName: card.passiveName,
+    passiveDesc: card.passiveDesc,
+    adminGuardUsed: false,
+    autoHuntStacks: 0,
+    tankSynergyUsedThisTurn: false,
+    ...overrides,
+  });
+
+  const makeHand = (card: CardDefinition, uid: string): HandCard => ({
+    uid,
+    isCoin: false,
+    cost: card.cost,
+    card,
+    stage: 1,
+    name: card.name,
+    attack: card.baseAtk,
+    hp: card.baseHp,
+    taunt: Boolean(card.hasTaunt || card.primaryType === 'tanque'),
+    shield: Boolean(card.hasShield),
+    charge: Boolean(card.hasCharge),
+    primaryType: card.primaryType,
+    passiveName: card.passiveName,
+    passiveDesc: card.passiveDesc,
+  });
+
+  // 1. Defeat by Hero HP <= 0 (direct Hero attack when enemy board is empty)
+  let m = createHearthstoneMatch({
+    playerCards: [{ card: jonathan, stage: 1 }],
+    enemyCards: [{ card: pinto, stage: 1 }],
+    playerGoesFirst: true,
+    rng: () => 0.1,
+  });
+  m = {
+    ...m,
+    activeSide: 'player',
+    winner: null,
+    player: {
+      ...m.player,
+      heroHp: 20,
+      board: [makeMinion(jonathan, 'p_atk', { attack: 4, hp: 3, maxHp: 3 })],
+      hand: [makeHand(renan, 'p_h1')],
+      deck: [],
+    },
+    enemy: {
+      ...m.enemy,
+      heroHp: 3,
+      board: [],
+      hand: [makeHand(pinto, 'e_h1')],
+      deck: [makeHand(pinto, 'e_d1')],
+    },
+  };
+  m = executeAttack(m, 'p_atk', { type: 'hero' });
+  assert.equal(m.enemy.heroHp, 0);
+  assert.equal(m.winner, 'player', 'Hero HP <= 0 must end the match immediately');
+
+  // 2. Immediate defeat on combat death when board, hand, and deck are all empty (even with Hero HP = 20)
+  m = {
+    ...m,
+    activeSide: 'player',
+    winner: null,
+    player: {
+      ...m.player,
+      heroHp: 20,
+      board: [makeMinion(jonathan, 'p_last', { attack: 2, hp: 2, maxHp: 2 })],
+      hand: [],
+      deck: [],
+    },
+    enemy: {
+      ...m.enemy,
+      heroHp: 20,
+      board: [makeMinion(pinto, 'e_wall', { attack: 3, hp: 5, maxHp: 5 })],
+      hand: [makeHand(pinto, 'e_h1')],
+      deck: [],
+    },
+  };
+  assert.equal(isOutOfResources(m.player), false, 'Player still has 1 minion on board');
+  m = executeAttack(m, 'p_last', { type: 'minion', uid: 'e_wall' });
+  assert.equal(m.player.board.length, 0);
+  assert.equal(m.player.heroHp, 20);
+  assert.equal(isOutOfResources(m.player), true);
+  assert.equal(m.winner, 'enemy', 'Player with empty board, hand, and deck loses immediately regardless of Hero HP');
+
+  // 3. Immediate defeat when entry damage (playHandCard) clears opponent's last minion with empty hand & deck
+  m = {
+    ...m,
+    activeSide: 'player',
+    winner: null,
+    player: {
+      ...m.player,
+      mana: 10,
+      heroHp: 20,
+      board: [],
+      hand: [makeHand(renan, 'p_renan_entry')],
+      deck: [],
+    },
+    enemy: {
+      ...m.enemy,
+      heroHp: 20,
+      board: [makeMinion(jonathan, 'e_last_1hp', { hp: 1, maxHp: 1 })],
+      hand: [],
+      deck: [],
+    },
+  };
+  m = playHandCard(m, 'p_renan_entry', () => 0.0);
+  assert.equal(m.enemy.board.length, 0);
+  assert.equal(m.enemy.heroHp, 20);
+  assert.equal(m.winner, 'player', 'Enemy losing last minion to entry damage with empty hand & deck loses immediately');
+
+  // 4. Yago Admin Guard (1x fatal prevented) keeps Yago on board -> NOT defeated for out of resources
+  m = {
+    ...m,
+    activeSide: 'player',
+    winner: null,
+    player: {
+      ...m.player,
+      heroHp: 20,
+      board: [makeMinion(jonathan, 'p_killer', { attack: 6, hp: 5, maxHp: 5 })],
+      hand: [],
+      deck: [],
+    },
+    enemy: {
+      ...m.enemy,
+      heroHp: 20,
+      adminGuardUsed: false,
+      board: [makeMinion(yago, 'e_yago_last', { attack: 1, hp: 2, maxHp: 6 })],
+      hand: [],
+      deck: [],
+    },
+  };
+  m = executeAttack(m, 'p_killer', { type: 'minion', uid: 'e_yago_last' });
+  assert.equal(m.enemy.board.length, 1, 'Yago survives fatal damage with 1 HP + Shield');
+  assert.equal(m.enemy.board[0].hp, 1);
+  assert.equal(m.enemy.board[0].shield, true);
+  assert.equal(m.winner, null, 'Match must continue while Yago survives on board');
+
+  // 5. Playing Cristal Hextech as the very last card with empty board & deck triggers immediate defeat
+  m = {
+    ...m,
+    activeSide: 'player',
+    winner: null,
+    player: {
+      ...m.player,
+      heroHp: 20,
+      mana: 1,
+      board: [],
+      hand: [makeHextechCrystalCard('p_last_coin')],
+      deck: [],
+    },
+    enemy: {
+      ...m.enemy,
+      heroHp: 20,
+      board: [],
+      hand: [makeHand(pinto, 'e_h_alive')],
+      deck: [],
+    },
+  };
+  m = playHandCard(m, 'p_last_coin');
+  assert.equal(isOutOfResources(m.player), true);
+  assert.equal(m.winner, 'enemy', 'Using Cristal Hextech leaving 0 board, 0 hand, 0 deck triggers immediate defeat');
+
+  // 6. Having 1 card in deck (even with empty board & hand) does NOT trigger out-of-resources defeat
+  m = {
+    ...m,
+    activeSide: 'enemy',
+    winner: null,
+    player: {
+      ...m.player,
+      heroHp: 20,
+      board: [],
+      hand: [],
+      deck: [makeHand(renan, 'p_only_deck')],
+    },
+    enemy: {
+      ...m.enemy,
+      heroHp: 20,
+      board: [makeMinion(pinto, 'e_b1')],
+      hand: [],
+      deck: [makeHand(pinto, 'e_d1')],
+    },
+  };
+  m = endTurn(m); // player draws their last card into hand -> hand.length === 1
+  assert.equal(m.player.deck.length, 0);
+  assert.equal(m.player.hand.length, 1);
+  assert.equal(m.player.heroHp, 20, 'Drawing the last card from deck must not damage Hero');
+  assert.equal(m.winner, null, 'Player who still has a card in deck/hand must not lose');
+});
+
+test('Drawing with an empty deck causes no Hero damage, while out-of-resources defeat still triggers', () => {
+  const pinto = INITIAL_CARDS.find((c) => c.id === 'pinto_t1')!;
+  const renan = INITIAL_CARDS.find((c) => c.id === 'renan_sousa_t1')!;
+
+  const makeHand = (card: CardDefinition, uid: string): HandCard => ({
+    uid,
+    isCoin: false,
+    cost: card.cost,
+    card,
+    stage: 1,
+    name: card.name,
+    attack: card.baseAtk,
+    hp: card.baseHp,
+    taunt: Boolean(card.hasTaunt || card.primaryType === 'tanque'),
+    shield: Boolean(card.hasShield),
+    charge: Boolean(card.hasCharge),
+    primaryType: card.primaryType,
+    passiveName: card.passiveName,
+    passiveDesc: card.passiveDesc,
+  });
+
+  let m = createHearthstoneMatch({
+    playerCards: [{ card: renan, stage: 1 }],
+    enemyCards: [{ card: pinto, stage: 1 }],
+    playerGoesFirst: true,
+    rng: () => 0.1,
+  });
+
+  // Give player empty deck and 1 Cristal Hextech in hand (not out of resources yet), with 4 HP
+  m = {
+    ...m,
+    activeSide: 'enemy',
+    winner: null,
+    recentEvents: [],
+    player: {
+      ...m.player,
+      heroHp: 4,
+      board: [],
+      hand: [makeHextechCrystalCard('p_hold_coin')],
+      deck: [],
+    },
+    enemy: {
+      ...m.enemy,
+      heroHp: 20,
+      board: [],
+      hand: [makeHand(pinto, 'e_hold')],
+      deck: [makeHand(pinto, 'e_d1'), makeHand(pinto, 'e_d2'), makeHand(pinto, 'e_d3')],
+    },
+  };
+
+  // Turn draw 1 on empty deck -> no card drawn, Hero HP stays 4, no damage event
+  m = endTurn(m);
+  assert.equal(m.player.heroHp, 4);
+  assert.equal(m.player.hand.length, 1);
+  assert.equal(m.player.deck.length, 0);
+  assert.equal(m.winner, null);
+  assert.equal(
+    m.recentEvents.some((ev) => ev.targetUid === 'player_hero'),
+    false,
+    'Empty-deck draw must not emit any Hero damage event'
+  );
+
+  // Enemy turn, then Turn draw 2 on empty deck -> still no damage
+  m = endTurn(m);
+  m = endTurn(m);
+  assert.equal(m.player.heroHp, 4);
+  assert.equal(m.player.hand.length, 1);
+  assert.equal(m.winner, null);
+
+  // Enemy turn, then Turn draw 3 on empty deck -> still no damage
+  m = endTurn(m);
+  m = endTurn(m);
+  assert.equal(m.player.heroHp, 4);
+  assert.equal(m.winner, null);
+
+  // Spending the last card in hand leaves board=[], hand=[], deck=[] -> immediate out-of-resources defeat
+  m = playHandCard(m, 'p_hold_coin');
+  assert.equal(isOutOfResources(m.player), true);
+  assert.equal(m.player.heroHp, 4);
+  assert.equal(m.winner, 'enemy', 'Empty board + empty hand + empty deck must still trigger immediate defeat');
+});

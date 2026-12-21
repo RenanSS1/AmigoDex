@@ -3,10 +3,9 @@
 - **Slug / ID:** `jonathan`
 - **Apelidos no grupo:** Jon
 - **Atividade no chat:** 10 mensagens (0.3% — #15 do grupo)
-- **Tier / Leva:** Tier 3 — Participação Pontual (Carta Especial)
-- **Raridade Base Sugerida:** Incomum / Especial
-- **Tipo Primário:** 🌊 **Chill**
-- **Tipo Secundário:** 👻 **Sombra**
+- **Tier / Leva:** Tier 3 — Participação Pontual
+- **Raridade Base (T1):** Comum
+- **Tipo:** ⚔️ **Físico**
 - **Pasta de Fotos:** `03_FOTOS/originais/jonathan/`
 
 ## Personalidade & Arquétipo
@@ -22,9 +21,8 @@ Lenda discreta do grupo — aparece pouco, mas sempre é lembrado nas histórias
 - **Aparição Lendária:** **Investida** (pode atacar no mesmo turno em que entra em campo).
 
 ## Golpes
-1. **Vídeo da Era de Ouro** (`Chill`): traz nostalgia e reduz o Ataque do inimigo em 10%.
-2. **Passinho Antigo Testamento** (`Hype`): dano rápido com chance de 20% de esquiva no próximo turno.
-3. **Figurinhas do Silêncio** (`Sombra`): ataque surpresa que ignora 15% da Defesa.
+1. **Drop Surpresa** (`Físico`): surge do nada e acerta no mesmo segundo.
+2. **Vulto do Chat** (`Físico`): manda uma mensagem lendária e some por semanas.
 
 ## Ideias de Variantes Futuras
-- **Edição Aniversário Clássico** (`Chill`/`Clérigo`).
+- **Edição Aniversário Clássico** (`Suporte`).

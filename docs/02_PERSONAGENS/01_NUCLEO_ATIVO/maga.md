@@ -5,8 +5,7 @@
 - **Atividade no chat:** 225 mensagens (6.1% — #9 do grupo)
 - **Tier / Leva:** Tier 1 — Núcleo Duro (Leva 1)
 - **Raridade Base Sugerida:** Rara
-- **Tipo Primário:** 🌊 **Chill**
-- **Tipo Secundário:** 🧠 **Mente**
+- **Tipo:** 💚 **Suporte**
 - **Pasta de Fotos:** `03_FOTOS/originais/maga/`
 
 ## Personalidade & Arquétipo
@@ -22,10 +21,10 @@ O investidor calmo e viajado do grupo — analisa dividendos trimestrais (TIM vs
 - **Dividendos Trimestrais:** ao fim de cada turno seu, cura `+1` de Vida do seu **Herói**.
 
 ## Golpes
-1. **Passivo Oculto** (`Mente`): ignora escudos e bônus defensivos temporários do inimigo.
-2. **Vinho na Sala VIP** (`Chill`): acalma a luta e cura 10 de HP.
-3. **Ordem de Compra 10k** (`Mente`): ataque estratégico de alto valor com dano extra contra Hype e Grind.
+1. **Passivo Oculto** (`Suporte`): comentário seco que atravessa a defesa inimiga.
+2. **Vinho na Sala VIP** (`Suporte`): acalma o confronto e rende dividendos.
+3. **Ordem de Compra 10k** (`Suporte`): ataque estratégico de dividendos.
 
 ## Ideias de Variantes Futuras
-- **Edição Sala VIP & Moqueca** (`Chill`): viajando de boa.
-- **Edição Lobo da Faria Lima** (`Mente`/`Tanque`): gráfico de dividendos no fundo.
+- **Edição Sala VIP & Moqueca** (`Suporte`): viajando de boa.
+- **Edição Lobo da Faria Lima** (`Tanque`): gráfico de dividendos no fundo.

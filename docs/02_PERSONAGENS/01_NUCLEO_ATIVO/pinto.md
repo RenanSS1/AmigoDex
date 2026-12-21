@@ -5,8 +5,7 @@
 - **Atividade no chat:** 324 mensagens (8.7% — #6 do grupo)
 - **Tier / Leva:** Tier 1 — Núcleo Duro (Leva 1)
 - **Raridade Base Sugerida:** Rara
-- **Tipo Primário:** 🪨 **Tanque**
-- **Tipo Secundário:** 🌊 **Chill**
+- **Tipo:** 🛡️ **Tanque**
 - **Pasta de Fotos:** `03_FOTOS/originais/pinto/`
 
 ## Personalidade & Arquétipo
@@ -19,14 +18,14 @@ Médico, rei do truco, anfitrião do churrasco e fã de ficar neutro nas tretas 
 - **Peso da Passiva:** `medium` (1.5)
 
 ## Habilidade Passiva
-- **Projeto Shape:** **Provocar**. Sempre que sobrevive a um ataque de **Caos** ou **Hype**, cura `+1` de Vida.
+- **Projeto Shape:** **Provocar**. Ao sobreviver a um ataque, cura `+1` de Vida se houver um aliado **Suporte** em campo.
 
 ## Golpes
-1. **Truco Valendo Tudo** (`Chill`): dano base estável com 30% de chance de dobrar o dano (blefe deu certo!).
-2. **Alguém Joga Uminha?** (`Tanque`): investida pesada que ignora parte da Velocidade adversária.
-3. **Vingança da Correntinha** (`Caos`): golpe fúria desbloqueado quando o HP está abaixo de 40%.
+1. **Truco Valendo Tudo** (`Tanque`): blefe arriscado na mesa de truco.
+2. **Alguém Joga Uminha?** (`Tanque`): investida pesada chamando a galera pro LoL/CS.
+3. **Vingança da Correntinha** (`Tanque`): fúria concentrada quando o HP está baixo.
 
 ## Ideias de Variantes Futuras
-- **Edição Dr. no Plantão** (`Clérigo`/`Tanque`): jaleco e café preto.
-- **Edição #DiaDeTreino** (`Tanque`/`Grind`): halteres e modo academia.
-- **Edição Rei do Truco** (`Chill`/`Sombra`): cartas na mão e sorriso de blefe.
+- **Edição Dr. no Plantão** (`Suporte`): jaleco e café preto.
+- **Edição #DiaDeTreino** (`Tanque`): halteres e modo academia.
+- **Edição Rei do Truco** (`Magia`): cartas na mão e sorriso de blefe.

@@ -213,11 +213,7 @@ export const DeckBuilderPanel: React.FC<DeckBuilderPanelProps> = ({
       if (costFilter !== 'all' && costFilter !== '5+' && card.cost !== Number(costFilter)) {
         return false;
       }
-      if (
-        typeFilter !== 'all' &&
-        card.primaryType !== typeFilter &&
-        card.secondaryType !== typeFilter
-      ) {
+      if (typeFilter !== 'all' && card.primaryType !== typeFilter) {
         return false;
       }
       return true;

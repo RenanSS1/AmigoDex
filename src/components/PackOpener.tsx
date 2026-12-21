@@ -468,7 +468,7 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
                       >
                         <HextechCornerOrnaments color={theme.accentHex} size={17} />
                         <img
-                          src="/src/assets/images/hextech_booster_pack_1797537621796.jpg"
+                          src="/assets/booster-pack.webp"
                           alt={`Pacote PalHeimMon ${theme.label}`}
                           referrerPolicy="no-referrer"
                           draggable={false}
@@ -521,7 +521,7 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
               >
                 <HextechCornerOrnaments color="#E5C16C" size={18} />
                 <img
-                  src="/src/assets/images/hextech_booster_pack_1797537621796.jpg"
+                  src="/assets/booster-pack.webp"
                   alt="Pacote Booster PalHeimMon Temporada 1"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover grayscale-[45%] brightness-75"
@@ -620,7 +620,7 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
                 className="absolute top-0 left-0 right-0 h-[15%] rounded-t-[10px] overflow-hidden z-20"
               >
                 <img
-                  src="/src/assets/images/hextech_booster_pack_1797537621796.jpg"
+                  src="/assets/booster-pack.webp"
                   alt=""
                   referrerPolicy="no-referrer"
                   draggable={false}
@@ -632,7 +632,7 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
               {/* LOWER PACK BODY */}
               <div className="absolute top-[15%] left-0 right-0 bottom-0 rounded-b-[10px] overflow-hidden z-10">
                 <img
-                  src="/src/assets/images/hextech_booster_pack_1797537621796.jpg"
+                  src="/assets/booster-pack.webp"
                   alt={`Pacote ${activeTheme.label}`}
                   referrerPolicy="no-referrer"
                   draggable={false}
@@ -732,7 +732,7 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
               className="w-52 h-52 rounded-b-xl border-2 border-[#C89B3C]/70 bg-[#0B0F20] overflow-hidden"
             >
               <img
-                src="/src/assets/images/hextech_booster_pack_1797537621796.jpg"
+                src="/assets/booster-pack.webp"
                 alt=""
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover opacity-70"

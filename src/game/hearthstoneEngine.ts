@@ -1,4 +1,4 @@
-import { EFFECTIVENESS_MATRIX } from './elements';
+import { ELEMENT_LIST, SYNERGY_THRESHOLD } from './elements';
 import { getScaledStats, toCompactAttack, toCompactHealth } from './evolution';
 import type { CardDefinition, ElementType, EvolutionStage } from './types';
 
@@ -47,11 +47,11 @@ export interface BoardMinion {
   sleeping: boolean;
   hasAttackedThisTurn: boolean;
   primaryType: ElementType;
-  secondaryType?: ElementType;
   passiveName: string;
   passiveDesc: string;
   adminGuardUsed: boolean;
   autoHuntStacks: number;
+  tankSynergyUsedThisTurn?: boolean;
 }
 
 export interface PlayerSideState {
@@ -59,19 +59,34 @@ export interface PlayerSideState {
   maxHeroHp: number;
   mana: number;
   maxMana: number;
-  fatigueCount: number;
   adminGuardUsed: boolean;
   deck: HandCard[];
   hand: HandCard[];
   board: BoardMinion[];
+  activeSynergies: ElementType[];
 }
+
+export type HearthstoneEventKind =
+  | 'passive'
+  | 'synergy'
+  | 'attack'
+  | 'shield'
+  | 'shield_break'
+  | 'death'
+  | 'keyword'
+  | 'mana';
 
 export interface HearthstoneEvent {
   id: number;
   targetUid: string;
   side: BattleSide;
   text: string;
-  tone: 'buff' | 'heal' | 'damage' | 'elemental' | 'fatigue' | 'shield';
+  tone: 'buff' | 'heal' | 'damage' | 'synergy' | 'shield';
+  sourceUid?: string;
+  kind?: HearthstoneEventKind;
+  badge?: string;
+  shieldBroken?: boolean;
+  killed?: boolean;
 }
 
 export interface HearthstoneMatchState {
@@ -95,8 +110,8 @@ export type AiAction =
   | { type: 'attack'; attackerUid: string; target: AttackTarget }
   | { type: 'end_turn' };
 
-export function isCardTaunt(card: Pick<CardDefinition, 'hasTaunt' | 'primaryType' | 'secondaryType'>): boolean {
-  return Boolean(card.hasTaunt || card.primaryType === 'tanque' || card.secondaryType === 'tanque');
+export function isCardTaunt(card: Pick<CardDefinition, 'hasTaunt' | 'primaryType'>): boolean {
+  return Boolean(card.hasTaunt || card.primaryType === 'tanque');
 }
 
 export function isCardShield(card: Pick<CardDefinition, 'hasShield'>): boolean {
@@ -108,14 +123,58 @@ export function isCardCharge(card: Pick<CardDefinition, 'hasCharge'>): boolean {
 }
 
 export function hasCardType(
-  card: Pick<CardDefinition, 'primaryType' | 'secondaryType'>,
+  card: Pick<CardDefinition, 'primaryType'>,
   type: ElementType
 ): boolean {
-  return card.primaryType === type || card.secondaryType === type;
+  return card.primaryType === type;
+}
+
+export function getBoardTypeCounts(
+  board: readonly Pick<BoardMinion, 'primaryType'>[]
+): Record<ElementType, number> {
+  const counts: Record<ElementType, number> = {
+    tanque: 0,
+    fisico: 0,
+    suporte: 0,
+    magia: 0,
+  };
+  for (const minion of board) {
+    counts[minion.primaryType] = (counts[minion.primaryType] ?? 0) + 1;
+  }
+  return counts;
+}
+
+export function getActiveSynergies(
+  board: readonly Pick<BoardMinion, 'primaryType'>[]
+): ElementType[] {
+  const counts = getBoardTypeCounts(board);
+  return ELEMENT_LIST.filter((type) => counts[type] >= SYNERGY_THRESHOLD);
+}
+
+export function hasSynergy(
+  board: readonly Pick<BoardMinion, 'primaryType'>[],
+  type: ElementType
+): boolean {
+  let count = 0;
+  for (const minion of board) {
+    if (minion.primaryType === type) {
+      count += 1;
+      if (count >= SYNERGY_THRESHOLD) return true;
+    }
+  }
+  return false;
+}
+
+function withSyncedSynergies(sideState: PlayerSideState): PlayerSideState {
+  return {
+    ...sideState,
+    activeSynergies: getActiveSynergies(sideState.board),
+  };
 }
 
 /**
- * Ataque efetivo dinâmico na mesa (inclui bônus condicionais como Victor: +1 ATQ com HP > metade).
+ * Ataque efetivo dinâmico na mesa (inclui bônus condicionais como Victor: +1 ATQ com HP > metade,
+ * e Sinergia 2+ Físico: +1 ATQ ao atacar).
  */
 export function getPassiveAtkBonus(minion: Pick<BoardMinion, 'card' | 'hp' | 'maxHp'>): number {
   if (minion.card.characterSlug === 'victor' && minion.hp > minion.maxHp / 2) {
@@ -124,12 +183,48 @@ export function getPassiveAtkBonus(minion: Pick<BoardMinion, 'card' | 'hp' | 'ma
   return 0;
 }
 
-export function getEffectiveAttack(minion: Pick<BoardMinion, 'card' | 'attack' | 'hp' | 'maxHp'>): number {
-  return minion.attack + getPassiveAtkBonus(minion);
+export function getSynergyAtkBonus(
+  minion: Pick<BoardMinion, 'primaryType'>,
+  board?: readonly Pick<BoardMinion, 'primaryType'>[],
+  isAttacking: boolean = false
+): number {
+  if (isAttacking && minion.primaryType === 'fisico' && board && hasSynergy(board, 'fisico')) {
+    return 1;
+  }
+  return 0;
 }
 
-export function getElementalBonus(attackerType: ElementType, defenderType: ElementType): number {
-  return EFFECTIVENESS_MATRIX[attackerType]?.[defenderType] === 1.5 ? 1 : 0;
+export function getEffectiveAttack(
+  minion: Pick<BoardMinion, 'card' | 'attack' | 'hp' | 'maxHp' | 'primaryType'>,
+  options?: {
+    board?: readonly Pick<BoardMinion, 'primaryType'>[];
+    isAttacking?: boolean;
+  }
+): number {
+  return (
+    minion.attack +
+    getPassiveAtkBonus(minion) +
+    getSynergyAtkBonus(minion, options?.board, Boolean(options?.isAttacking))
+  );
+}
+
+function findMostWoundedAllyIndex(
+  board: readonly BoardMinion[],
+  predicate?: (ally: BoardMinion) => boolean
+): number {
+  let bestIdx = -1;
+  let lowestHpRatio = 1;
+  board.forEach((ally, idx) => {
+    if (predicate && !predicate(ally)) return;
+    if (ally.hp < ally.maxHp) {
+      const ratio = ally.hp / ally.maxHp;
+      if (bestIdx === -1 || ratio < lowestHpRatio) {
+        lowestHpRatio = ratio;
+        bestIdx = idx;
+      }
+    }
+  });
+  return bestIdx;
 }
 
 function shuffleWithRng<T>(items: T[], rng: () => number): T[] {
@@ -175,7 +270,7 @@ export function makeHextechCrystalCard(uid: string): HandCard {
     taunt: false,
     shield: false,
     charge: false,
-    primaryType: 'hype',
+    primaryType: 'magia',
     passiveName: 'Cristal Hextech',
     passiveDesc: 'Concede +1 de Poder somente neste turno.',
   };
@@ -234,22 +329,22 @@ export function createHearthstoneMatch(params: {
       maxHeroHp: STARTING_HERO_HP,
       mana: playerGoesFirst ? 1 : 0,
       maxMana: playerGoesFirst ? 1 : 0,
-      fatigueCount: 0,
       adminGuardUsed: false,
       deck: pDeck,
       hand: pHand,
       board: [],
+      activeSynergies: [],
     },
     enemy: {
       heroHp: STARTING_HERO_HP,
       maxHeroHp: STARTING_HERO_HP,
       mana: playerGoesFirst ? 0 : 1,
       maxMana: playerGoesFirst ? 0 : 1,
-      fatigueCount: 0,
       adminGuardUsed: false,
       deck: eDeck,
       hand: eHand,
       board: [],
+      activeSynergies: [],
     },
     winner: null,
     log: [
@@ -266,9 +361,71 @@ function getOtherSide(side: BattleSide): BattleSide {
   return side === 'player' ? 'enemy' : 'player';
 }
 
+export function isOutOfResources(
+  sideState: Pick<PlayerSideState, 'board' | 'hand' | 'deck'>
+): boolean {
+  return (
+    sideState.board.length === 0 &&
+    sideState.hand.length === 0 &&
+    sideState.deck.length === 0
+  );
+}
+
+/**
+ * Resolve o vencedor da partida após todos os efeitos pendentes da ação/fim de turno.
+ * Condições de derrota:
+ * 1) HP do Herói <= 0
+ * 2) Sem recursos: campo vazio && mão vazia && deck vazio (derrota imediata)
+ */
+export function resolveMatchWinner(
+  player: PlayerSideState,
+  enemy: PlayerSideState,
+  activeSide: BattleSide
+): BattleSide | null {
+  const playerLostByHp = player.heroHp <= 0;
+  const enemyLostByHp = enemy.heroHp <= 0;
+
+  if (playerLostByHp && enemyLostByHp) {
+    return activeSide;
+  }
+  if (enemyLostByHp) return 'player';
+  if (playerLostByHp) return 'enemy';
+
+  const playerOutOfResources = isOutOfResources(player);
+  const enemyOutOfResources = isOutOfResources(enemy);
+
+  if (playerOutOfResources && enemyOutOfResources) {
+    if (player.heroHp !== enemy.heroHp) {
+      return player.heroHp > enemy.heroHp ? 'player' : 'enemy';
+    }
+    return activeSide;
+  }
+  if (enemyOutOfResources) return 'player';
+  if (playerOutOfResources) return 'enemy';
+
+  return null;
+}
+
+function appendOutOfResourcesLog(
+  log: string[],
+  winner: BattleSide | null,
+  player: PlayerSideState,
+  enemy: PlayerSideState
+): string[] {
+  if (!winner) return log;
+  const loserSide = getOtherSide(winner);
+  const loserState = loserSide === 'player' ? player : enemy;
+  if (loserState.heroHp > 0 && isOutOfResources(loserState)) {
+    return [
+      `${loserSide === 'player' ? 'Você ficou' : 'Inimigo ficou'} sem cartas em campo, na mão e no deck — derrota imediata!`,
+      ...log,
+    ].slice(0, 12);
+  }
+  return log;
+}
+
 function drawCardForSide(
   sideState: PlayerSideState,
-  sideName: BattleSide,
   events: HearthstoneEvent[],
   nextUid: number,
   log: string[]
@@ -279,26 +436,11 @@ function drawCardForSide(
   log: string[];
 } {
   if (sideState.deck.length === 0) {
-    const nextFatigue = sideState.fatigueCount + 1;
-    const nextHp = Math.max(0, sideState.heroHp - nextFatigue);
-    const ev = pushEvent(events, nextUid, {
-      targetUid: `${sideName}_hero`,
-      side: sideName,
-      text: `-${nextFatigue} Fadiga`,
-      tone: 'fatigue',
-    });
     return {
-      sideState: {
-        ...sideState,
-        heroHp: nextHp,
-        fatigueCount: nextFatigue,
-      },
-      events: ev.events,
-      nextUid: ev.nextId,
-      log: [
-        `${sideName === 'player' ? 'Você' : 'Inimigo'} sofreu ${nextFatigue} de dano de fadiga!`,
-        ...log,
-      ].slice(0, 12),
+      sideState,
+      events,
+      nextUid,
+      log,
     };
   }
 
@@ -339,92 +481,147 @@ export function endTurn(state: HearthstoneMatchState): HearthstoneMatchState {
   // - Matheus Jean: cura +1 de Vida nesta carta
   // - Maga: cura +1 de Vida do seu Herói
   const updatedEndingBoard = state[endingSide].board.map((m) => {
-    if (m.card.characterSlug === 'matheus_jean' && m.hp < m.maxHp) {
-      const nextHp = Math.min(m.maxHp, m.hp + 1);
+    const baseMinion = { ...m, tankSynergyUsedThisTurn: false };
+    if (baseMinion.card.characterSlug === 'matheus_jean' && baseMinion.hp < baseMinion.maxHp) {
+      const nextHp = Math.min(baseMinion.maxHp, baseMinion.hp + 1);
       const ev = pushEvent(events, nextUid, {
-        targetUid: m.uid,
+        targetUid: baseMinion.uid,
+        sourceUid: baseMinion.uid,
         side: endingSide,
         text: '+1 HP',
         tone: 'heal',
+        kind: 'passive',
+        badge: 'PASSIVA',
       });
       events = ev.events;
       nextUid = ev.nextId;
       return {
-        ...m,
+        ...baseMinion,
         hp: nextHp,
       };
     }
-    if (m.card.characterSlug === 'maga' && endingHeroHp < endingMaxHeroHp) {
+    if (baseMinion.card.characterSlug === 'maga' && endingHeroHp < endingMaxHeroHp) {
       endingHeroHp = Math.min(endingMaxHeroHp, endingHeroHp + 1);
       const evHero = pushEvent(events, nextUid, {
         targetUid: `${endingSide}_hero`,
+        sourceUid: baseMinion.uid,
         side: endingSide,
         text: '+1 HP',
         tone: 'heal',
+        kind: 'passive',
+        badge: 'PASSIVA',
       });
       events = evHero.events;
       nextUid = evHero.nextId;
       const evMinion = pushEvent(events, nextUid, {
-        targetUid: m.uid,
+        targetUid: baseMinion.uid,
+        sourceUid: baseMinion.uid,
         side: endingSide,
         text: '+1 HP Herói',
         tone: 'heal',
+        kind: 'passive',
+        badge: 'PASSIVA',
       });
       events = evMinion.events;
       nextUid = evMinion.nextId;
     }
-    return m;
+    return baseMinion;
   });
 
-  const updatedEndingState: PlayerSideState = {
+  // Sinergia 2+ Suporte: ao fim do turno do dono, cura +1 de Vida do aliado mais ferido
+  // (se nenhum estiver ferido, cura +1 do Herói).
+  if (hasSynergy(updatedEndingBoard, 'suporte')) {
+    const woundedIdx = findMostWoundedAllyIndex(updatedEndingBoard);
+    if (woundedIdx !== -1) {
+      const targetAlly = updatedEndingBoard[woundedIdx];
+      const nextHp = Math.min(targetAlly.maxHp, targetAlly.hp + 1);
+      updatedEndingBoard[woundedIdx] = { ...targetAlly, hp: nextHp };
+      const ev = pushEvent(events, nextUid, {
+        targetUid: targetAlly.uid,
+        side: endingSide,
+        text: '+1 HP (Suporte)',
+        tone: 'heal',
+        kind: 'synergy',
+        badge: 'SINERGIA',
+      });
+      events = ev.events;
+      nextUid = ev.nextId;
+    } else if (endingHeroHp < endingMaxHeroHp) {
+      endingHeroHp = Math.min(endingMaxHeroHp, endingHeroHp + 1);
+      const ev = pushEvent(events, nextUid, {
+        targetUid: `${endingSide}_hero`,
+        side: endingSide,
+        text: '+1 HP (Suporte)',
+        tone: 'heal',
+        kind: 'synergy',
+        badge: 'SINERGIA',
+      });
+      events = ev.events;
+      nextUid = ev.nextId;
+    }
+  }
+
+  const updatedEndingState: PlayerSideState = withSyncedSynergies({
     ...state[endingSide],
     heroHp: endingHeroHp,
     board: updatedEndingBoard,
-  };
+  });
 
-  // Start of next turn: +1 maxMana (cap 10), refill mana, wake minions, draw 1 card
+  // Start of next turn: +1 maxMana (cap 10), refill mana, wake minions, reset per-turn tank guard, draw 1 card
   const incomingRaw = state[nextSide];
   const nextMaxMana = Math.min(MAX_MANA, incomingRaw.maxMana + 1);
   const wokenBoard = incomingRaw.board.map((m) => ({
     ...m,
     sleeping: false,
     hasAttackedThisTurn: false,
+    tankSynergyUsedThisTurn: false,
   }));
 
   const drawn = drawCardForSide(
-    {
+    withSyncedSynergies({
       ...incomingRaw,
       maxMana: nextMaxMana,
       mana: nextMaxMana,
       board: wokenBoard,
-    },
-    nextSide,
+    }),
     events,
     nextUid,
     log
   );
 
   const nextTurnNumber = nextSide === state.firstSide ? state.turnNumber + 1 : state.turnNumber;
-  const winner: BattleSide | null = drawn.sideState.heroHp <= 0 ? endingSide : null;
+  const syncedNextSideState = withSyncedSynergies(drawn.sideState);
+  const nextPlayer = endingSide === 'player' ? updatedEndingState : syncedNextSideState;
+  const nextEnemy = endingSide === 'enemy' ? updatedEndingState : syncedNextSideState;
+  const winner = resolveMatchWinner(nextPlayer, nextEnemy, nextSide);
+  const finalLog = appendOutOfResourcesLog(drawn.log, winner, nextPlayer, nextEnemy);
 
   return {
     ...state,
     turnNumber: nextTurnNumber,
     activeSide: nextSide,
-    [endingSide]: updatedEndingState,
-    [nextSide]: drawn.sideState,
+    player: nextPlayer,
+    enemy: nextEnemy,
     winner,
     recentEvents: drawn.events,
     nextUid: drawn.nextUid,
-    log: drawn.log,
+    log: finalLog,
   };
+}
+
+interface ApplyMinionDamageOptions {
+  attackerCard?: Pick<CardDefinition, 'primaryType'>;
+  sideAdminGuardUsed?: boolean;
+  isIncomingAttack?: boolean;
+  isCombatAttack?: boolean;
+  sideHasTankSynergy?: boolean;
+  sideHasSupportAlly?: boolean;
 }
 
 function applyMinionDamage(
   minion: BoardMinion,
   rawDamage: number,
-  attackerCard?: Pick<CardDefinition, 'primaryType' | 'secondaryType'>,
-  sideAdminGuardUsed: boolean = false
+  options: ApplyMinionDamageOptions = {}
 ): {
   updated: BoardMinion;
   damageTaken: number;
@@ -437,43 +634,6 @@ function applyMinionDamage(
     return {
       updated: minion,
       damageTaken: 0,
-      triggeredAdminGuard: false,
-      shieldBroken: false,
-    };
-  }
-
-  let effectiveDamage = rawDamage;
-  let passiveText: string | undefined;
-  let passiveTone: HearthstoneEvent['tone'] | undefined;
-
-  // Davisão: reduz em 1 o dano recebido de cartas Caos ou Hype
-  if (
-    minion.card.characterSlug === 'davisao' &&
-    attackerCard &&
-    (hasCardType(attackerCard, 'caos') || hasCardType(attackerCard, 'hype'))
-  ) {
-    effectiveDamage = Math.max(0, effectiveDamage - 1);
-    passiveText = '-1 GARRAFINHA';
-    passiveTone = 'shield';
-  }
-
-  // Rafael Foscolo: recebe -1 de dano de cartas Caos
-  if (
-    minion.card.characterSlug === 'rafael_foscolo' &&
-    attackerCard &&
-    hasCardType(attackerCard, 'caos')
-  ) {
-    effectiveDamage = Math.max(0, effectiveDamage - 1);
-    passiveText = '-1 GUARDA';
-    passiveTone = 'shield';
-  }
-
-  if (effectiveDamage <= 0) {
-    return {
-      updated: minion,
-      damageTaken: 0,
-      passiveText,
-      passiveTone,
       triggeredAdminGuard: false,
       shieldBroken: false,
     };
@@ -494,6 +654,40 @@ function applyMinionDamage(
     };
   }
 
+  let effectiveDamage = rawDamage;
+  let passiveText: string | undefined;
+  let passiveTone: HearthstoneEvent['tone'] | undefined;
+  let tankSynergyUsedThisTurn = Boolean(minion.tankSynergyUsedThisTurn);
+
+  // Sinergia 2+ Tanque: cartas tanque sofrem -1 de dano no 1º ataque recebido por turno (mínimo 1)
+  if (
+    options.isIncomingAttack &&
+    options.sideHasTankSynergy &&
+    minion.primaryType === 'tanque' &&
+    !tankSynergyUsedThisTurn
+  ) {
+    tankSynergyUsedThisTurn = true;
+    const reduced = Math.max(1, effectiveDamage - 1);
+    if (reduced < effectiveDamage) {
+      effectiveDamage = reduced;
+      passiveText = `-${effectiveDamage} (Tanque)`;
+      passiveTone = 'synergy';
+    }
+  }
+
+  // Rafael Foscolo (Guarda Hextech): recebe -1 de dano de cartas Físico (mínimo 1)
+  if (
+    minion.card.characterSlug === 'rafael_foscolo' &&
+    options.attackerCard?.primaryType === 'fisico'
+  ) {
+    const reduced = Math.max(1, effectiveDamage - 1);
+    if (reduced < effectiveDamage) {
+      effectiveDamage = reduced;
+      passiveText = '-1 GUARDA';
+      passiveTone = 'shield';
+    }
+  }
+
   let nextHp = minion.hp - effectiveDamage;
   let adminGuardUsed = minion.adminGuardUsed;
   let nextShield: boolean = minion.shield;
@@ -502,7 +696,7 @@ function applyMinionDamage(
   // Yago (fatalPrevented 1x por partida): evita dano fatal ficando com 1 de Vida e Escudo
   if (
     minion.card.characterSlug === 'yago' &&
-    !sideAdminGuardUsed &&
+    !options.sideAdminGuardUsed &&
     !adminGuardUsed &&
     nextHp <= 0
   ) {
@@ -514,12 +708,12 @@ function applyMinionDamage(
     passiveTone = 'shield';
   }
 
-  // Pinto (onSurviveDamage): ao sobreviver a ataque de Caos ou Hype, cura +1 de Vida
+  // Pinto (Projeto Shape): ao sobreviver a um ataque, cura +1 de Vida se houver um aliado Suporte em campo
   if (
     minion.card.characterSlug === 'pinto' &&
+    options.isCombatAttack &&
     nextHp > 0 &&
-    attackerCard &&
-    (hasCardType(attackerCard, 'caos') || hasCardType(attackerCard, 'hype'))
+    options.sideHasSupportAlly
   ) {
     const healedHp = Math.min(minion.maxHp, nextHp + 1);
     if (healedHp > nextHp) {
@@ -535,6 +729,7 @@ function applyMinionDamage(
       hp: Math.max(0, nextHp),
       shield: nextShield,
       adminGuardUsed,
+      tankSynergyUsedThisTurn,
     },
     damageTaken: effectiveDamage,
     passiveText,
@@ -577,20 +772,34 @@ export function playHandCard(
       side,
       text: '+1 Poder',
       tone: 'buff',
+      kind: 'mana',
+      badge: 'PODER',
     });
-    return {
-      ...state,
-      [side]: {
-        ...sideState,
-        mana: nextMana,
-        hand: nextHand,
-      },
-      recentEvents: ev.events,
-      nextUid: ev.nextId,
-      log: [
+    const nextSideState = withSyncedSynergies({
+      ...sideState,
+      mana: nextMana,
+      hand: nextHand,
+    });
+    const nextPlayer = side === 'player' ? nextSideState : oppState;
+    const nextEnemy = side === 'enemy' ? nextSideState : oppState;
+    const winner = resolveMatchWinner(nextPlayer, nextEnemy, side);
+    const coinLog = appendOutOfResourcesLog(
+      [
         `${side === 'player' ? 'Você' : 'Inimigo'} usou Cristal Hextech (+1 Poder).`,
         ...log,
       ].slice(0, 12),
+      winner,
+      nextPlayer,
+      nextEnemy
+    );
+    return {
+      ...state,
+      player: nextPlayer,
+      enemy: nextEnemy,
+      winner,
+      recentEvents: ev.events,
+      nextUid: ev.nextId,
+      log: coinLog,
     };
   }
 
@@ -616,26 +825,35 @@ export function playHandCard(
     sleeping: !hasCharge,
     hasAttackedThisTurn: false,
     primaryType: handCard.card.primaryType,
-    secondaryType: handCard.card.secondaryType,
     passiveName: handCard.passiveName,
     passiveDesc: handCard.passiveDesc,
     adminGuardUsed: false,
     autoHuntStacks: 0,
+    tankSynergyUsedThisTurn: false,
   };
 
   let nextHeroHp = sideState.heroHp;
+  let nextOppHeroHp = oppState.heroHp;
   let nextSideBoard = [...sideState.board];
   let nextOppBoard = [...oppState.board];
   let nextOppAdminUsed = oppState.adminGuardUsed;
   const slug = minion.card.characterSlug;
 
+  // Sinergia 2+ Magia conta a carta Magia que está entrando em campo junto aos aliados já presentes
+  const hasMagiaSynergyOnPlay =
+    minion.primaryType === 'magia' && hasSynergy([...nextSideBoard, minion], 'magia');
+  let hasEntryDamageAbility = false;
+
   // Keyword visual feedback on entry
   if (hasCharge) {
     const ev = pushEvent(events, nextUid, {
       targetUid: minion.uid,
+      sourceUid: minion.uid,
       side,
       text: 'INVESTIDA!',
       tone: 'buff',
+      kind: 'keyword',
+      badge: 'INVESTIDA',
     });
     events = ev.events;
     nextUid = ev.nextId;
@@ -644,9 +862,12 @@ export function playHandCard(
   if (startsWithShield) {
     const ev = pushEvent(events, nextUid, {
       targetUid: minion.uid,
+      sourceUid: minion.uid,
       side,
       text: 'ESCUDO!',
       tone: 'shield',
+      kind: 'shield',
+      badge: 'ESCUDO',
     });
     events = ev.events;
     nextUid = ev.nextId;
@@ -656,12 +877,81 @@ export function playHandCard(
   if (slug === 'victor' && minion.hp > minion.maxHp / 2) {
     const ev = pushEvent(events, nextUid, {
       targetUid: minion.uid,
+      sourceUid: minion.uid,
       side,
       text: '+1 ATQ',
       tone: 'buff',
+      kind: 'passive',
+      badge: 'ENTRADA',
     });
     events = ev.events;
     nextUid = ev.nextId;
+  } else if (slug === 'leonardo_ceschin') {
+    // Leonardo Ceschin: Provocar. Entrada: se houver outro aliado Tanque ou Suporte em campo, ganha +1 de Vida.
+    const hasAllyMatch = nextSideBoard.some(
+      (ally) => ally.primaryType === 'tanque' || ally.primaryType === 'suporte'
+    );
+    if (hasAllyMatch) {
+      minion = {
+        ...minion,
+        hp: minion.hp + 1,
+        maxHp: minion.maxHp + 1,
+      };
+      const ev = pushEvent(events, nextUid, {
+        targetUid: minion.uid,
+        sourceUid: minion.uid,
+        side,
+        text: '+1 HP',
+        tone: 'buff',
+        kind: 'passive',
+        badge: 'ENTRADA',
+      });
+      events = ev.events;
+      nextUid = ev.nextId;
+    }
+  } else if (slug === 'davisao') {
+    // Davisão: Entrada: se houver aliado Tanque ou Físico em campo, concede +1 de Vida a um deles
+    // (priorizando o mais ferido ou primeiro da fila); caso contrário, cura +1 do Herói.
+    const isEligible = (ally: BoardMinion) =>
+      ally.primaryType === 'tanque' || ally.primaryType === 'fisico';
+    let targetIdx = findMostWoundedAllyIndex(nextSideBoard, isEligible);
+    if (targetIdx === -1) {
+      targetIdx = nextSideBoard.findIndex(isEligible);
+    }
+
+    if (targetIdx !== -1) {
+      const targetAlly = nextSideBoard[targetIdx];
+      nextSideBoard[targetIdx] = {
+        ...targetAlly,
+        hp: targetAlly.hp + 1,
+        maxHp: targetAlly.maxHp + 1,
+      };
+      const ev = pushEvent(events, nextUid, {
+        targetUid: targetAlly.uid,
+        sourceUid: minion.uid,
+        side,
+        text: '+1 HP',
+        tone: 'buff',
+        kind: 'passive',
+        badge: 'ENTRADA',
+      });
+      events = ev.events;
+      nextUid = ev.nextId;
+    } else {
+      const healedHero = Math.min(1, sideState.maxHeroHp - nextHeroHp);
+      nextHeroHp += healedHero;
+      const ev = pushEvent(events, nextUid, {
+        targetUid: `${side}_hero`,
+        sourceUid: minion.uid,
+        side,
+        text: '+1 HP',
+        tone: 'heal',
+        kind: 'passive',
+        badge: 'ENTRADA',
+      });
+      events = ev.events;
+      nextUid = ev.nextId;
+    }
   } else if (slug === 'matheux') {
     if (rng() < 0.5) {
       minion = {
@@ -672,9 +962,12 @@ export function playHandCard(
       };
       const ev = pushEvent(events, nextUid, {
         targetUid: minion.uid,
+        sourceUid: minion.uid,
         side,
         text: 'SHINY +1/+1',
         tone: 'buff',
+        kind: 'passive',
+        badge: 'ENTRADA',
       });
       events = ev.events;
       nextUid = ev.nextId;
@@ -682,43 +975,41 @@ export function playHandCard(
       nextHeroHp = Math.min(sideState.maxHeroHp, nextHeroHp + 2);
       const evHero = pushEvent(events, nextUid, {
         targetUid: `${side}_hero`,
+        sourceUid: minion.uid,
         side,
         text: '+2 HP',
         tone: 'heal',
+        kind: 'passive',
+        badge: 'ENTRADA',
       });
       events = evHero.events;
       nextUid = evHero.nextId;
       const evMinion = pushEvent(events, nextUid, {
         targetUid: minion.uid,
+        sourceUid: minion.uid,
         side,
         text: '+2 HP Herói',
         tone: 'heal',
+        kind: 'passive',
+        badge: 'ENTRADA',
       });
       events = evMinion.events;
       nextUid = evMinion.nextId;
     }
   } else if (slug === 'vinicius_cintra') {
-    let bestIdx = -1;
-    let lowestHpRatio = 1;
-    nextSideBoard.forEach((ally, idx) => {
-      if (ally.hp < ally.maxHp) {
-        const ratio = ally.hp / ally.maxHp;
-        if (bestIdx === -1 || ratio < lowestHpRatio) {
-          lowestHpRatio = ratio;
-          bestIdx = idx;
-        }
-      }
-    });
-
+    const bestIdx = findMostWoundedAllyIndex(nextSideBoard);
     if (bestIdx !== -1) {
       const targetAlly = nextSideBoard[bestIdx];
       const healedAmount = Math.min(2, targetAlly.maxHp - targetAlly.hp);
       nextSideBoard[bestIdx] = { ...targetAlly, hp: targetAlly.hp + healedAmount };
       const ev = pushEvent(events, nextUid, {
         targetUid: targetAlly.uid,
+        sourceUid: minion.uid,
         side,
         text: `+${healedAmount} HP`,
         tone: 'heal',
+        kind: 'passive',
+        badge: 'ENTRADA',
       });
       events = ev.events;
       nextUid = ev.nextId;
@@ -727,25 +1018,92 @@ export function playHandCard(
       nextHeroHp += healedHero;
       const ev = pushEvent(events, nextUid, {
         targetUid: `${side}_hero`,
+        sourceUid: minion.uid,
         side,
         text: '+2 HP',
         tone: 'heal',
+        kind: 'passive',
+        badge: 'ENTRADA',
       });
       events = ev.events;
       nextUid = ev.nextId;
     }
+  } else if (slug === 'juka') {
+    // Juka: Entrada: se houver outro aliado Magia em campo, causa 2 de dano a uma carta inimiga aleatória.
+    const hasOtherMagia = nextSideBoard.some((ally) => ally.primaryType === 'magia');
+    if (hasOtherMagia) {
+      hasEntryDamageAbility = true;
+      const entryDmg = 2 + (hasMagiaSynergyOnPlay ? 1 : 0);
+      if (nextOppBoard.length > 0) {
+        const targetIdx = Math.floor(rng() * nextOppBoard.length);
+        const target = nextOppBoard[targetIdx];
+        const hit = applyMinionDamage(target, entryDmg, {
+          attackerCard: minion.card,
+          sideAdminGuardUsed: nextOppAdminUsed,
+          isIncomingAttack: false,
+          isCombatAttack: false,
+        });
+        if (hit.triggeredAdminGuard) nextOppAdminUsed = true;
+        const ev = pushEvent(events, nextUid, {
+          targetUid: target.uid,
+          sourceUid: minion.uid,
+          side: oppSide,
+          text: hit.passiveText
+            ? hit.passiveText
+            : hasMagiaSynergyOnPlay
+            ? `-${hit.damageTaken} (Magia)`
+            : `-${hit.damageTaken}`,
+          tone: hit.passiveTone ?? (hasMagiaSynergyOnPlay ? 'synergy' : 'damage'),
+          kind: hit.shieldBroken
+            ? 'shield_break'
+            : hasMagiaSynergyOnPlay
+            ? 'synergy'
+            : 'passive',
+          badge: hasMagiaSynergyOnPlay ? 'SINERGIA' : 'ENTRADA',
+          shieldBroken: hit.shieldBroken,
+          killed: hit.updated.hp <= 0,
+        });
+        events = ev.events;
+        nextUid = ev.nextId;
+        if (hit.updated.hp <= 0) {
+          nextOppBoard.splice(targetIdx, 1);
+        } else {
+          nextOppBoard[targetIdx] = hit.updated;
+        }
+      }
+    }
   } else if (slug === 'renan_sousa' && !minion.card.isPromo) {
-    // Renan Sousa (Comum): Entrada: causa 1 de dano a uma carta inimiga aleatória
+    // Renan Sousa (Comum): Entrada: causa 1 de dano a uma carta inimiga aleatória (+1 com Sinergia 2+ Magia)
+    hasEntryDamageAbility = true;
+    const entryDmg = 1 + (hasMagiaSynergyOnPlay ? 1 : 0);
     if (nextOppBoard.length > 0) {
       const targetIdx = Math.floor(rng() * nextOppBoard.length);
       const target = nextOppBoard[targetIdx];
-      const hit = applyMinionDamage(target, 1, minion.card, nextOppAdminUsed);
+      const hit = applyMinionDamage(target, entryDmg, {
+        attackerCard: minion.card,
+        sideAdminGuardUsed: nextOppAdminUsed,
+        isIncomingAttack: false,
+        isCombatAttack: false,
+      });
       if (hit.triggeredAdminGuard) nextOppAdminUsed = true;
       const ev = pushEvent(events, nextUid, {
         targetUid: target.uid,
+        sourceUid: minion.uid,
         side: oppSide,
-        text: hit.passiveText ? hit.passiveText : '-1',
-        tone: hit.passiveTone ?? 'damage',
+        text: hit.passiveText
+          ? hit.passiveText
+          : hasMagiaSynergyOnPlay
+          ? `-${hit.damageTaken} (Magia)`
+          : `-${hit.damageTaken}`,
+        tone: hit.passiveTone ?? (hasMagiaSynergyOnPlay ? 'synergy' : 'damage'),
+        kind: hit.shieldBroken
+          ? 'shield_break'
+          : hasMagiaSynergyOnPlay
+          ? 'synergy'
+          : 'passive',
+        badge: hasMagiaSynergyOnPlay ? 'SINERGIA' : 'ENTRADA',
+        shieldBroken: hit.shieldBroken,
+        killed: hit.updated.hp <= 0,
       });
       events = ev.events;
       nextUid = ev.nextId;
@@ -756,16 +1114,36 @@ export function playHandCard(
       }
     }
   } else if (slug === 'renan_sousa' && minion.card.isPromo) {
-    // Renan Sousa (Mítica Exclusiva): Entrada: causa 1 de dano em TODAS as cartas inimigas e ganha Escudo
+    // Renan Sousa (Mítica Exclusiva): Entrada: causa 1 de dano em TODAS as cartas inimigas (+1 com 2+ Magia) e ganha Escudo
+    hasEntryDamageAbility = true;
+    const entryDmg = 1 + (hasMagiaSynergyOnPlay ? 1 : 0);
     const survivingOpp: BoardMinion[] = [];
     for (const target of nextOppBoard) {
-      const hit = applyMinionDamage(target, 1, minion.card, nextOppAdminUsed);
+      const hit = applyMinionDamage(target, entryDmg, {
+        attackerCard: minion.card,
+        sideAdminGuardUsed: nextOppAdminUsed,
+        isIncomingAttack: false,
+        isCombatAttack: false,
+      });
       if (hit.triggeredAdminGuard) nextOppAdminUsed = true;
       const ev = pushEvent(events, nextUid, {
         targetUid: target.uid,
+        sourceUid: minion.uid,
         side: oppSide,
-        text: hit.passiveText ? hit.passiveText : '-1',
-        tone: hit.passiveTone ?? 'damage',
+        text: hit.passiveText
+          ? hit.passiveText
+          : hasMagiaSynergyOnPlay
+          ? `-${hit.damageTaken} (Magia)`
+          : `-${hit.damageTaken}`,
+        tone: hit.passiveTone ?? (hasMagiaSynergyOnPlay ? 'synergy' : 'damage'),
+        kind: hit.shieldBroken
+          ? 'shield_break'
+          : hasMagiaSynergyOnPlay
+          ? 'synergy'
+          : 'passive',
+        badge: hasMagiaSynergyOnPlay ? 'SINERGIA' : 'ENTRADA',
+        shieldBroken: hit.shieldBroken,
+        killed: hit.updated.hp <= 0,
       });
       events = ev.events;
       nextUid = ev.nextId;
@@ -776,6 +1154,22 @@ export function playHandCard(
     nextOppBoard = survivingOpp;
   }
 
+  // Sinergia 2+ Magia: se a carta Magia não tiver dano de entrada, causa 1 de dano ao Herói inimigo ao entrar
+  if (hasMagiaSynergyOnPlay && !hasEntryDamageAbility) {
+    nextOppHeroHp = Math.max(0, nextOppHeroHp - 1);
+    const ev = pushEvent(events, nextUid, {
+      targetUid: `${oppSide}_hero`,
+      sourceUid: minion.uid,
+      side: oppSide,
+      text: '-1 (Magia)',
+      tone: 'synergy',
+      kind: 'synergy',
+      badge: 'SINERGIA',
+    });
+    events = ev.events;
+    nextUid = ev.nextId;
+  }
+
   nextSideBoard = [...nextSideBoard, minion];
 
   log = [
@@ -783,23 +1177,32 @@ export function playHandCard(
     ...log,
   ].slice(0, 12);
 
+  const nextSideState = withSyncedSynergies({
+    ...sideState,
+    heroHp: nextHeroHp,
+    mana: nextMana,
+    hand: nextHand,
+    board: nextSideBoard,
+  });
+  const nextOppState = withSyncedSynergies({
+    ...oppState,
+    heroHp: nextOppHeroHp,
+    adminGuardUsed: nextOppAdminUsed,
+    board: nextOppBoard,
+  });
+  const nextPlayer = side === 'player' ? nextSideState : nextOppState;
+  const nextEnemy = side === 'enemy' ? nextSideState : nextOppState;
+  const winner = state.winner ?? resolveMatchWinner(nextPlayer, nextEnemy, side);
+  const finalLog = appendOutOfResourcesLog(log, winner, nextPlayer, nextEnemy);
+
   return {
     ...state,
-    [side]: {
-      ...sideState,
-      heroHp: nextHeroHp,
-      mana: nextMana,
-      hand: nextHand,
-      board: nextSideBoard,
-    },
-    [oppSide]: {
-      ...oppState,
-      adminGuardUsed: nextOppAdminUsed,
-      board: nextOppBoard,
-    },
+    player: nextPlayer,
+    enemy: nextEnemy,
+    winner,
     recentEvents: events,
     nextUid,
-    log,
+    log: finalLog,
   };
 }
 
@@ -816,7 +1219,7 @@ export function getValidAttackTargets(
     !attacker ||
     attacker.sleeping ||
     attacker.hasAttackedThisTurn ||
-    getEffectiveAttack(attacker) <= 0
+    getEffectiveAttack(attacker, { board: sideState.board, isAttacking: true }) <= 0
   ) {
     return { minionUids: [], canHitHero: false };
   }
@@ -855,7 +1258,11 @@ export function executeAttack(
   const attackerIdx = sideState.board.findIndex((m) => m.uid === attackerUid);
   if (attackerIdx === -1) return state;
   const attacker = sideState.board[attackerIdx];
-  const attackerEffectiveAtk = getEffectiveAttack(attacker);
+  const fisicoSynergyBonus = getSynergyAtkBonus(attacker, sideState.board, true);
+  const attackerEffectiveAtk = getEffectiveAttack(attacker, {
+    board: sideState.board,
+    isAttacking: true,
+  });
 
   const valid = getValidAttackTargets(state, attackerUid);
   let events = [...state.recentEvents];
@@ -871,9 +1278,13 @@ export function executeAttack(
 
     const ev = pushEvent(events, nextUid, {
       targetUid: `${oppSide}_hero`,
+      sourceUid: attacker.uid,
       side: oppSide,
-      text: `-${attackerEffectiveAtk}`,
-      tone: 'damage',
+      text: fisicoSynergyBonus > 0 ? `-${attackerEffectiveAtk} (Físico)` : `-${attackerEffectiveAtk}`,
+      tone: fisicoSynergyBonus > 0 ? 'synergy' : 'damage',
+      kind: 'attack',
+      badge: fisicoSynergyBonus > 0 ? 'SINERGIA' : undefined,
+      killed: nextOppHeroHp <= 0,
     });
 
     log = [
@@ -881,14 +1292,21 @@ export function executeAttack(
       ...log,
     ].slice(0, 12);
 
+    const nextSideState = withSyncedSynergies({ ...sideState, board: nextBoard });
+    const nextOppState = withSyncedSynergies({ ...oppState, heroHp: nextOppHeroHp });
+    const nextPlayer = side === 'player' ? nextSideState : nextOppState;
+    const nextEnemy = side === 'enemy' ? nextSideState : nextOppState;
+    const winner = resolveMatchWinner(nextPlayer, nextEnemy, side);
+    const finalLog = appendOutOfResourcesLog(log, winner, nextPlayer, nextEnemy);
+
     return {
       ...state,
-      [side]: { ...sideState, board: nextBoard },
-      [oppSide]: { ...oppState, heroHp: nextOppHeroHp },
-      winner: nextOppHeroHp <= 0 ? side : null,
+      player: nextPlayer,
+      enemy: nextEnemy,
+      winner,
       recentEvents: ev.events,
       nextUid: ev.nextId,
-      log,
+      log: finalLog,
     };
   }
 
@@ -897,23 +1315,29 @@ export function executeAttack(
   if (defenderIdx === -1) return state;
   const defender = oppState.board[defenderIdx];
 
-  const elementalBonus = getElementalBonus(attacker.primaryType, defender.primaryType);
-  const jukaAtkBonus =
-    attacker.card.characterSlug === 'juka' &&
-    (hasCardType(defender.card, 'grind') || hasCardType(defender.card, 'tanque'))
-      ? 1
-      : 0;
-  const jukaRetaliationBonus =
-    defender.card.characterSlug === 'juka' &&
-    (hasCardType(attacker.card, 'grind') || hasCardType(attacker.card, 'tanque'))
-      ? 1
-      : 0;
+  const dmgToDefender = attackerEffectiveAtk;
+  const dmgToAttacker = getEffectiveAttack(defender);
 
-  const dmgToDefender = attackerEffectiveAtk + elementalBonus + jukaAtkBonus;
-  const dmgToAttacker = getEffectiveAttack(defender) + jukaRetaliationBonus;
+  const oppHasTankSynergy = hasSynergy(oppState.board, 'tanque');
+  const oppHasSupportAlly = oppState.board.some((m) => m.primaryType === 'suporte');
+  const sideHasSupportAlly = sideState.board.some((m) => m.primaryType === 'suporte');
 
-  const defHit = applyMinionDamage(defender, dmgToDefender, attacker.card, oppState.adminGuardUsed);
-  const atkHit = applyMinionDamage(attacker, dmgToAttacker, defender.card, sideState.adminGuardUsed);
+  const defHit = applyMinionDamage(defender, dmgToDefender, {
+    attackerCard: attacker.card,
+    sideAdminGuardUsed: oppState.adminGuardUsed,
+    isIncomingAttack: true,
+    isCombatAttack: true,
+    sideHasTankSynergy: oppHasTankSynergy,
+    sideHasSupportAlly: oppHasSupportAlly,
+  });
+  const atkHit = applyMinionDamage(attacker, dmgToAttacker, {
+    attackerCard: defender.card,
+    sideAdminGuardUsed: sideState.adminGuardUsed,
+    isIncomingAttack: false,
+    isCombatAttack: true,
+    sideHasTankSynergy: false,
+    sideHasSupportAlly,
+  });
 
   const nextSideAdminUsed = sideState.adminGuardUsed || atkHit.triggeredAdminGuard;
   const nextOppAdminUsed = oppState.adminGuardUsed || defHit.triggeredAdminGuard;
@@ -923,9 +1347,9 @@ export function executeAttack(
   if (defHit.shieldBroken || defHit.triggeredAdminGuard || defHit.passiveText) {
     defText = defHit.passiveText!;
     defTone = defHit.passiveTone ?? 'shield';
-  } else if (elementalBonus > 0 || jukaAtkBonus > 0) {
-    defText = `-${defHit.damageTaken} (+${elementalBonus + jukaAtkBonus})`;
-    defTone = 'elemental';
+  } else if (fisicoSynergyBonus > 0) {
+    defText = `-${defHit.damageTaken} (+1 Físico)`;
+    defTone = 'synergy';
   } else {
     defText = `-${defHit.damageTaken}`;
     defTone = 'damage';
@@ -933,9 +1357,14 @@ export function executeAttack(
 
   const evDef = pushEvent(events, nextUid, {
     targetUid: defender.uid,
+    sourceUid: attacker.uid,
     side: oppSide,
     text: defText,
     tone: defTone,
+    kind: defHit.shieldBroken ? 'shield_break' : 'attack',
+    badge: fisicoSynergyBonus > 0 ? 'SINERGIA' : defHit.shieldBroken ? 'ESCUDO' : undefined,
+    shieldBroken: defHit.shieldBroken,
+    killed: defHit.updated.hp <= 0,
   });
   events = evDef.events;
   nextUid = evDef.nextId;
@@ -943,9 +1372,14 @@ export function executeAttack(
   if (dmgToAttacker > 0) {
     const evAtk = pushEvent(events, nextUid, {
       targetUid: attacker.uid,
+      sourceUid: defender.uid,
       side,
       text: atkHit.passiveText ? atkHit.passiveText : `-${atkHit.damageTaken}`,
       tone: atkHit.passiveTone ?? 'damage',
+      kind: atkHit.shieldBroken ? 'shield_break' : 'attack',
+      badge: atkHit.shieldBroken ? 'ESCUDO' : undefined,
+      shieldBroken: atkHit.shieldBroken,
+      killed: atkHit.updated.hp <= 0,
     });
     events = evAtk.events;
     nextUid = evAtk.nextId;
@@ -963,9 +1397,12 @@ export function executeAttack(
     updatedAttacker = { ...updatedAttacker, attack: updatedAttacker.attack + 1 };
     const evKill = pushEvent(events, nextUid, {
       targetUid: updatedAttacker.uid,
+      sourceUid: updatedAttacker.uid,
       side,
       text: '+1 ATQ',
       tone: 'buff',
+      kind: 'passive',
+      badge: 'PASSIVA',
     });
     events = evKill.events;
     nextUid = evKill.nextId;
@@ -979,9 +1416,12 @@ export function executeAttack(
     updatedDefender = { ...updatedDefender, attack: updatedDefender.attack + 1 };
     const evKillDef = pushEvent(events, nextUid, {
       targetUid: updatedDefender.uid,
+      sourceUid: updatedDefender.uid,
       side: oppSide,
       text: '+1 ATQ',
       tone: 'buff',
+      kind: 'passive',
+      badge: 'PASSIVA',
     });
     events = evKillDef.events;
     nextUid = evKillDef.nextId;
@@ -1006,13 +1446,29 @@ export function executeAttack(
     ...log,
   ].slice(0, 12);
 
+  const nextSideState = withSyncedSynergies({
+    ...sideState,
+    adminGuardUsed: nextSideAdminUsed,
+    board: nextSideBoard,
+  });
+  const nextOppState = withSyncedSynergies({
+    ...oppState,
+    adminGuardUsed: nextOppAdminUsed,
+    board: nextOppBoard,
+  });
+  const nextPlayer = side === 'player' ? nextSideState : nextOppState;
+  const nextEnemy = side === 'enemy' ? nextSideState : nextOppState;
+  const winner = resolveMatchWinner(nextPlayer, nextEnemy, side);
+  const finalLog = appendOutOfResourcesLog(log, winner, nextPlayer, nextEnemy);
+
   return {
     ...state,
-    [side]: { ...sideState, adminGuardUsed: nextSideAdminUsed, board: nextSideBoard },
-    [oppSide]: { ...oppState, adminGuardUsed: nextOppAdminUsed, board: nextOppBoard },
+    player: nextPlayer,
+    enemy: nextEnemy,
+    winner,
     recentEvents: events,
     nextUid,
-    log,
+    log: finalLog,
   };
 }
 
@@ -1029,7 +1485,10 @@ export function hasAvailableAction(
   if (canPlayCard) return true;
 
   return sideState.board.some(
-    (m) => !m.sleeping && !m.hasAttackedThisTurn && getEffectiveAttack(m) > 0
+    (m) =>
+      !m.sleeping &&
+      !m.hasAttackedThisTurn &&
+      getEffectiveAttack(m, { board: sideState.board, isAttacking: true }) > 0
   );
 }
 
@@ -1056,11 +1515,14 @@ export function chooseNextAiAction(state: HearthstoneMatchState): AiAction {
     }
   }
 
-  // 2. Play best minion that fits current Mana & board cap (prefer Charge/Taunt when relevant)
+  // 2. Play best minion that fits current Mana & board cap (prefer completing 2+ synergy, Taunt, Charge)
   if (directPlayable.length > 0) {
+    const currentCounts = getBoardTypeCounts(enemyState.board);
     const sorted = [...directPlayable].sort((a, b) => {
-      const aBonus = (enemyState.heroHp <= 10 && a.taunt ? 2 : 0) + (a.charge ? 0.5 : 0);
-      const bBonus = (enemyState.heroHp <= 10 && b.taunt ? 2 : 0) + (b.charge ? 0.5 : 0);
+      const aSynergy = currentCounts[a.primaryType] === 1 ? 1.2 : 0;
+      const bSynergy = currentCounts[b.primaryType] === 1 ? 1.2 : 0;
+      const aBonus = (enemyState.heroHp <= 10 && a.taunt ? 2 : 0) + (a.charge ? 0.5 : 0) + aSynergy;
+      const bBonus = (enemyState.heroHp <= 10 && b.taunt ? 2 : 0) + (b.charge ? 0.5 : 0) + bSynergy;
       return b.cost + bBonus - (a.cost + aBonus);
     });
     return { type: 'play_card', handUid: sorted[0].uid };
@@ -1068,42 +1530,54 @@ export function chooseNextAiAction(state: HearthstoneMatchState): AiAction {
 
   // 3. Ready attackers
   const readyAttackers = enemyState.board.filter(
-    (m) => !m.sleeping && !m.hasAttackedThisTurn && getEffectiveAttack(m) > 0
+    (m) =>
+      !m.sleeping &&
+      !m.hasAttackedThisTurn &&
+      getEffectiveAttack(m, { board: enemyState.board, isAttacking: true }) > 0
   );
   if (readyAttackers.length > 0) {
     const attacker = readyAttackers[0];
-    const attackerAtk = getEffectiveAttack(attacker);
+    const attackerAtk = getEffectiveAttack(attacker, {
+      board: enemyState.board,
+      isAttacking: true,
+    });
     const valid = getValidAttackTargets(state, attacker.uid);
 
     // Check lethal on Hero if allowed
     if (valid.canHitHero) {
-      const totalReadyAtk = readyAttackers.reduce((sum, m) => sum + getEffectiveAttack(m), 0);
+      const totalReadyAtk = readyAttackers.reduce(
+        (sum, m) => sum + getEffectiveAttack(m, { board: enemyState.board, isAttacking: true }),
+        0
+      );
       if (totalReadyAtk >= playerState.heroHp) {
         return { type: 'attack', attackerUid: attacker.uid, target: { type: 'hero' } };
       }
     }
 
     // Evaluate favorable minion trades
+    const playerHasTankSynergy = hasSynergy(playerState.board, 'tanque');
     const candidateMinions = playerState.board.filter((m) => valid.minionUids.includes(m.uid));
     let bestTarget: BoardMinion | null = null;
     let bestScore = -999;
 
     for (const target of candidateMinions) {
-      const bonus =
-        getElementalBonus(attacker.primaryType, target.primaryType) +
-        (attacker.card.characterSlug === 'juka' &&
-        (hasCardType(target.card, 'grind') || hasCardType(target.card, 'tanque'))
+      const tankReduction =
+        !target.shield &&
+        playerHasTankSynergy &&
+        target.primaryType === 'tanque' &&
+        !target.tankSynergyUsedThisTurn
           ? 1
-          : 0);
+          : 0;
+      const expectedDmg = target.shield ? 0 : Math.max(1, attackerAtk - tankReduction);
       const targetAtk = getEffectiveAttack(target);
-      const killsTarget = !target.shield && attackerAtk + bonus >= target.hp;
+      const killsTarget = !target.shield && expectedDmg >= target.hp;
       const attackerSurvives = attacker.shield || targetAtk < attacker.hp;
 
       let score = 0;
       if (target.shield) score = attackerAtk <= 2 ? 32 : 12; // pop shield with small attacker!
       else if (killsTarget && attackerSurvives) score = 50 + targetAtk * 3 + target.cost;
       else if (killsTarget) score = 20 + target.cost - attacker.cost;
-      else if (attackerSurvives) score = 8 + bonus * 4;
+      else if (attackerSurvives) score = 8 + expectedDmg;
       else score = targetAtk - attackerAtk;
 
       if (score > bestScore) {

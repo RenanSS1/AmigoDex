@@ -5,8 +5,7 @@
 - **Atividade no chat (90 dias):** X mensagens (Y%)
 - **Tier / Leva:** Tier X
 - **Raridade Base Sugerida:** Comum / Incomum / Rara / Épica / Mítica
-- **Tipo Primário:** ...
-- **Tipo Secundário:** ... *(ou Nenhum)*
+- **Tipo:** `Tanque` / `Físico` / `Suporte` / `Magia` *(tipo único)*
 - **Pasta de Fotos:** `03_FOTOS/originais/nome_slug/`
 
 ## Personalidade & Arquétipo

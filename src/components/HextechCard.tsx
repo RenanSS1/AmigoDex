@@ -1,5 +1,5 @@
 import React, { useId, useRef, useState } from 'react';
-import { Award, Lock, Sparkles, Sword } from 'lucide-react';
+import { ArrowUp, Award, Lock, Sword } from 'lucide-react';
 import { RARITY_META } from '../game/cards';
 import { NEUTRAL_CARD_TILT, computeCardTilt, type CardTiltState } from '../game/cardTilt';
 import { ELEMENT_META } from '../game/elements';
@@ -23,6 +23,7 @@ interface HextechCardProps {
   onClick?: () => void;
   interactiveTilt?: boolean;
   touchTilt?: boolean;
+  priority?: boolean;
 }
 
 export const EvolutionLevelPips: React.FC<{
@@ -226,6 +227,7 @@ export const HextechCard: React.FC<HextechCardProps> = ({
   onClick,
   interactiveTilt = true,
   touchTilt = false,
+  priority = false,
 }) => {
   const cardRef = useRef<HTMLDivElement>(null);
   const draggingPointerIdRef = useRef<number | null>(null);
@@ -241,7 +243,6 @@ export const HextechCard: React.FC<HextechCardProps> = ({
   const canTiltSurface = interactiveTilt && !locked && (touchTilt || isHolo || stage >= 2);
 
   const primaryMeta = ELEMENT_META[card.primaryType];
-  const secondaryMeta = card.secondaryType ? ELEMENT_META[card.secondaryType] : null;
   const rarityMeta = RARITY_META[card.rarity];
   const stats = getScaledStats(card, stage);
 
@@ -468,25 +469,9 @@ export const HextechCard: React.FC<HextechCardProps> = ({
               <span className="font-mono-num text-[10px] font-semibold text-slate-500">
                 {formattedDex ?? rarityMeta.label.toUpperCase()}
               </span>
-            ) : isShowcase ? (
-              <div className="flex items-center gap-1 min-w-0">
-                {copies > 1 ? (
-                  <span className="rounded bg-[#182143] border border-[#C89B3C]/45 px-1.5 py-0.5 font-mono-num text-[9px] font-bold text-[#F6E2A5] leading-none">
-                    {copies}x
-                  </span>
-                ) : (
-                  <span
-                    className="text-[9px] font-bold tracking-wider uppercase truncate"
-                    style={{ color: rarityMeta.textHex }}
-                  >
-                    {rarityMeta.label}
-                  </span>
-                )}
-                {canEvolve && <Sparkles className="w-3 h-3 text-[#F6E2A5] shrink-0" />}
-              </div>
             ) : (
               <span
-                className="text-[10px] font-bold tracking-wider uppercase truncate"
+                className={`font-bold tracking-wider uppercase truncate ${isShowcase ? 'text-[9px]' : 'text-[10px]'}`}
                 style={{ color: rarityMeta.textHex }}
               >
                 {rarityMeta.label}
@@ -495,6 +480,8 @@ export const HextechCard: React.FC<HextechCardProps> = ({
 
             <div className="flex items-center gap-1 shrink-0">
               <span
+                title={primaryMeta.label}
+                aria-label={`Tipo ${primaryMeta.label}`}
                 className={`rounded-md flex items-center justify-center border ${
                   isShowcase ? 'w-4.5 h-4.5' : 'w-5 h-5'
                 } ${locked ? 'opacity-35 grayscale' : ''}`}
@@ -505,19 +492,6 @@ export const HextechCard: React.FC<HextechCardProps> = ({
               >
                 <ElementIcon type={card.primaryType} className="w-2.5 h-2.5" />
               </span>
-              {secondaryMeta && card.secondaryType && (
-                <span
-                  className={`rounded-md flex items-center justify-center border ${
-                    isShowcase ? 'w-4.5 h-4.5' : 'w-5 h-5'
-                  } ${locked ? 'opacity-35 grayscale' : ''}`}
-                  style={{
-                    backgroundColor: 'rgba(7, 9, 19, 0.85)',
-                    borderColor: secondaryMeta.borderTint,
-                  }}
-                >
-                  <ElementIcon type={card.secondaryType} className="w-2.5 h-2.5" />
-                </span>
-              )}
             </div>
           </div>
 
@@ -528,10 +502,21 @@ export const HextechCard: React.FC<HextechCardProps> = ({
                 locked ? 'grayscale brightness-[0.22] contrast-125 blur-[3px] scale-105' : ''
               }`}
             >
-              <CardArtwork card={card} />
+              <CardArtwork card={card} priority={priority} />
             </div>
 
             <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#060913]/85 via-transparent to-transparent" />
+
+            {/* Upgrade Indicator (shown only when card can evolve) */}
+            {canEvolve && !locked && (
+              <span
+                aria-label="Evolução disponível"
+                title="Evolução disponível"
+                className="pointer-events-none absolute top-2 right-2 z-20 inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#090D1D]/90 border border-[#F6E2A5] text-[#F6E2A5] shadow-[0_2px_8px_rgba(0,0,0,0.85),0_0_8px_rgba(246,226,165,0.45)]"
+              >
+                <ArrowUp className="w-3 h-3 stroke-[2.75]" />
+              </span>
+            )}
 
             {/* Creator Exclusive Ribbon (Unlocked Promo Only) */}
             {card.isPromo && !locked && !isShowcase && (

@@ -5,7 +5,6 @@ import { ElementIcon } from './ElementBadge';
 
 const CustomPortraitSvg: React.FC<{ card: CardDefinition }> = ({ card }) => {
   const primary = ELEMENT_META[card.primaryType];
-  const secondary = card.secondaryType ? ELEMENT_META[card.secondaryType] : primary;
   const slug = card.artStyleKey;
 
   return (
@@ -17,7 +16,7 @@ const CustomPortraitSvg: React.FC<{ card: CardDefinition }> = ({ card }) => {
       <defs>
         <radialGradient id={`aura-${card.id}`} cx="50%" cy="42%" r="60%">
           <stop offset="0%" stopColor={primary.accentHex} stopOpacity="0.42" />
-          <stop offset="55%" stopColor={secondary.accentHex} stopOpacity="0.16" />
+          <stop offset="55%" stopColor={primary.accentHex} stopOpacity="0.16" />
           <stop offset="100%" stopColor="#070913" stopOpacity="0.98" />
         </radialGradient>
         <linearGradient id={`brass-${card.id}`} x1="0%" y1="0%" x2="100%" y2="100%">
@@ -45,7 +44,7 @@ const CustomPortraitSvg: React.FC<{ card: CardDefinition }> = ({ card }) => {
           <path d="M88 122 C88 68, 212 68, 212 122" stroke="#C89B3C" strokeWidth="6" fill="none" />
           <rect x="74" y="112" width="18" height="36" rx="4" fill="#1C2444" stroke="#38BDF8" strokeWidth="2" />
           <rect x="208" y="112" width="18" height="36" rx="4" fill="#1C2444" stroke="#38BDF8" strokeWidth="2" />
-          <polygon points="150,62 174,100 126,100" fill={secondary.accentHex} fillOpacity="0.35" stroke="#FACC15" strokeWidth="2" />
+          <polygon points="150,62 174,100 126,100" fill={primary.accentHex} fillOpacity="0.35" stroke="#FACC15" strokeWidth="2" />
           <path d="M110 225 L138 195 M190 225 L162 195" stroke="#FACC15" strokeWidth="4" strokeLinecap="round" />
         </g>
       )}
@@ -176,7 +175,7 @@ const CustomPortraitSvg: React.FC<{ card: CardDefinition }> = ({ card }) => {
         {/* Glowing Hextech Visor / Eyes */}
         <path
           d="M132 142 L144 146 L132 150 Z M168 142 L156 146 L168 150 Z"
-          fill={secondary.accentHex}
+          fill={primary.accentHex}
         />
         {/* Core Crystal on Chest */}
         <polygon
@@ -193,7 +192,8 @@ const CustomPortraitSvg: React.FC<{ card: CardDefinition }> = ({ card }) => {
 export const CardArtwork: React.FC<{
   card: CardDefinition;
   className?: string;
-}> = ({ card, className = '' }) => {
+  priority?: boolean;
+}> = ({ card, className = '', priority = false }) => {
   const [imgFailed, setImgFailed] = useState(false);
   const primary = ELEMENT_META[card.primaryType];
 
@@ -208,8 +208,9 @@ export const CardArtwork: React.FC<{
         <img
           src={card.imageUrl}
           alt={`${card.name} — ${card.subtitle}`}
-          loading="eager"
+          loading={priority ? 'eager' : 'lazy'}
           decoding="async"
+          fetchPriority={priority ? 'high' : undefined}
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
           className={`w-full h-full object-cover object-top transition-transform duration-300 ${

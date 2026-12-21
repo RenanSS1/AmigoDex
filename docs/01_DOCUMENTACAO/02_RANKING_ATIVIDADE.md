@@ -24,8 +24,8 @@
 | 11 | **Enrico** | 92 | 0 | **92** | **1.0%** | Tier 2 — Recorrente | Leva 2 (ou Lançamento) |
 | 12 | **Daniel Francisco Mendonça** (Frodo) | 79 | 8 | **87** | **0.9%** | Tier 2 — Recorrente | Leva 2 (ou Lançamento) |
 | 13 | **Leonardo Ceschin** | 74 | 0 | **74** | **0.8%** | Tier 2 — Recorrente | Leva 2 (ou Lançamento) |
-| 14 | **Vinicius Cintra** | 21 | 0 | **21** | **0.2%** | Tier 3 — Pontual | Carta Especial / Evento |
-| 15 | **Jonathan** | 10 | 0 | **10** | **0.1%** | Tier 3 — Pontual | Carta Especial / Evento |
+| 14 | **Vinicius Cintra** | 21 | 0 | **21** | **0.2%** | Tier 3 — Pontual | Evento / Temporada 1 |
+| 15 | **Jonathan** | 10 | 0 | **10** | **0.1%** | Tier 3 — Pontual | Evento / Temporada 1 |
 | 16 | **Rafael Foscolo** | 3 | 0 | **3** | **0.03%** | Aparição rara | Opcional (só pasta reservada) |
 | 17 | **Erick Gordao** | 2 | 0 | **2** | **0.02%** | Aparição rara | Opcional (só pasta reservada) |
 
@@ -33,4 +33,4 @@
 - **Grande virada:** **MatheuX** saltou de **#10** (111 msgs no grupo principal) para **#1 geral** com **1.671 mensagens (17,8%)**, puxado pelas **1.560 mensagens** no *PalHeimMon*.
 - **Núcleo ideal para o MVP (10 cartas base):** o **Tier 1** agora concentra **96,9% das mensagens** somadas (`9.088` de `9.377`), formando uma coleção inicial super equilibrada.
 - **Expansão imediata (+3 cartas = 13 no total):** adicionar o **Tier 2** fecha **99,6% de toda a conversa ativa** (`9.341` de `9.377`).
-- **Cartas bônus (+2 especiais):** Vinicius Cintra e Jonathan ficam prontos como cartas de apoio/evento.
+- **Cartas bônus (+2 de participação pontual):** Vinicius Cintra e Jonathan ficam prontos como cartas de apoio/evento.

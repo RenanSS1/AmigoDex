@@ -22,7 +22,10 @@ import {
   deleteSavedDeck,
   devAddCoins,
   devMaxEvolutionAll,
+  devResetPveFirstClear,
   devUnlockAllCards,
+  devUnlockDailyPack,
+  getEffectiveDevFlags,
   hydrateFromSupabaseIfSignedIn,
   loadLocalState,
   mergeCatalog,
@@ -109,7 +112,7 @@ export default function App() {
     soundFx.setMuted(next);
   };
 
-  const devFlags = state.devFlags ?? DEFAULT_DEV_FLAGS;
+  const devFlags = getEffectiveDevFlags(state);
 
   const handleOpenPack = (source: 'daily' | 'coins') => {
     const res = applyPackOpening(state, source, new Date(), {
@@ -144,6 +147,14 @@ export default function App() {
 
   const handleDevAddCoins = (amount: number) => {
     setState((prev) => devAddCoins(prev, amount));
+  };
+
+  const handleDevUnlockDailyPack = () => {
+    setState((prev) => devUnlockDailyPack(prev));
+  };
+
+  const handleDevResetPveFirstClear = () => {
+    setState((prev) => devResetPveFirstClear(prev));
   };
 
   const handleFinishBattle = async (params: {
@@ -217,6 +228,7 @@ export default function App() {
   };
 
   const openAdminShortcut = () => {
+    if (!state.profile.isAdmin) return;
     setActiveTab('deck');
     setShowAdminPanel(true);
   };
@@ -275,7 +287,7 @@ export default function App() {
               <div className="relative aspect-[3/4] rounded-xl border-2 border-[#C89B3C]/80 overflow-hidden shadow-2xl bg-[#0B0F20]">
                 <HextechCornerOrnaments color="#F6E2A5" size={18} />
                 <img
-                  src="/src/assets/images/hextech_booster_pack_1797537621796.jpg"
+                  src="/assets/booster-pack.webp"
                   alt="Booster Hextech PalHeimMon"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
@@ -371,19 +383,21 @@ export default function App() {
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={openAdminShortcut}
-              aria-label="Abrir Admin"
-              title="Painel Admin"
-              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg border flex items-center justify-center cursor-pointer transition-colors ${
-                activeTab === 'deck' && showAdminPanel
-                  ? 'bg-[#1C254A] border-[#C89B3C] text-[#F6E2A5]'
-                  : 'bg-[#10152B] hover:bg-[#192142] border-[#C89B3C]/35 text-slate-300'
-              }`}
-            >
-              <Settings className="w-4 h-4" />
-            </button>
+            {state.profile.isAdmin && (
+              <button
+                type="button"
+                onClick={openAdminShortcut}
+                aria-label="Abrir Admin"
+                title="Painel Admin"
+                className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg border flex items-center justify-center cursor-pointer transition-colors ${
+                  activeTab === 'deck' && showAdminPanel
+                    ? 'bg-[#1C254A] border-[#C89B3C] text-[#F6E2A5]'
+                    : 'bg-[#10152B] hover:bg-[#192142] border-[#C89B3C]/35 text-slate-300'
+                }`}
+              >
+                <Settings className="w-4 h-4" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -471,6 +485,8 @@ export default function App() {
             onDevUnlockAllCards={handleDevUnlockAllCards}
             onDevMaxEvolutionAll={handleDevMaxEvolutionAll}
             onDevAddCoins={handleDevAddCoins}
+            onDevUnlockDailyPack={handleDevUnlockDailyPack}
+            onDevResetPveFirstClear={handleDevResetPveFirstClear}
             onResetLocal={handleResetLocal}
           />
         )}

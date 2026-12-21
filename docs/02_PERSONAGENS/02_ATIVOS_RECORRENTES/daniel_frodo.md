@@ -5,8 +5,7 @@
 - **Atividade consolidada:** **87 mensagens** (0.9% — **#12 geral** | Grupo Principal: 79 + *PalHeimMon*: 8)
 - **Tier / Leva:** Tier 2 — Ativo Recorrente (Leva 2)
 - **Raridade Base Sugerida:** Rara *(personagem mais citado nas tretas!)*
-- **Tipo Primário:** 🧠 **Mente**
-- **Tipo Secundário:** 🔥 **Caos**
+- **Tipo:** ⚔️ **Físico**
 - **Pasta de Fotos:** `03_FOTOS/originais/daniel_frodo/`
 
 ## Personalidade & Arquétipo
@@ -22,11 +21,11 @@ Fala pouco no WhatsApp (prefere o Discord — a galera brinca que ele só lê me
 - **Só Responde no Discas:** entra em campo com **Escudo** (anula o 1º dano recebido).
 
 ## Golpes
-1. **Bolão Improvável** (`Mente`): dano médio com 30% de chance de acerto crítico elevado.
-2. **Trash Talk Lendário** (`Caos`): provoca o inimigo, aumentando o dano causado contra cartas do tipo Mente e Grind.
-3. **Debate de Mérito** (`Mente`): argumento pesado que ignora 25% da Defesa do oponente.
+1. **Bolão Improvável** (`Físico`): golpe inesperado de alto impacto.
+2. **Trash Talk Lendário** (`Físico`): provoca o inimigo e pressiona a linha de frente.
+3. **Debate de Mérito** (`Físico`): argumento pesado protegido por Escudo.
 
 ## Ideias de Variantes Futuras
-- **Edição Missão Brasília** (`Mente`/`Tanque`): terno e microfone.
-- **Edição Piloto de Armored Core 6** (`Tanque`/`Caos`): mecha pesado pronto para enfrentar o Elder.
-- **Edição Chat de Voz do LoL** (`Caos`): headset com ícones de aviso.
+- **Edição Missão Brasília** (`Suporte`): terno e microfone.
+- **Edição Piloto de Armored Core 6** (`Tanque`): mecha pesado pronto para enfrentar o Elder.
+- **Edição Chat de Voz do LoL** (`Físico`): headset com ícones de aviso.
