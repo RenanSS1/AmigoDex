@@ -34,6 +34,7 @@ import {
   saveDeck,
   saveLocalState,
   selectActiveDeck,
+  subscribeSupabaseSyncError,
   updateDevFlags,
   type DevFlags,
   type PersistedAppState,
@@ -66,12 +67,40 @@ export default function App() {
   const [inBattle, setInBattle] = useState(false);
   const [muted, setMuted] = useState(false);
   const [supabaseEmail, setSupabaseEmail] = useState<string | undefined>();
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [now, setNow] = useState<Date>(() => new Date());
   const stateRef = useRef(state);
+  const hydratedEmailRef = useRef<string | null>(null);
+  const syncToastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
+
+  useEffect(() => {
+    const showSyncError = (message: string) => {
+      setSyncError(message);
+      if (syncToastTimerRef.current !== null) {
+        window.clearTimeout(syncToastTimerRef.current);
+      }
+      syncToastTimerRef.current = window.setTimeout(() => {
+        setSyncError(null);
+        syncToastTimerRef.current = null;
+      }, 8000);
+    };
+
+    const unsubscribe = subscribeSupabaseSyncError((message) => {
+      showSyncError(`Erro ao salvar na nuvem: ${message}`);
+    });
+
+    return () => {
+      unsubscribe();
+      if (syncToastTimerRef.current !== null) {
+        window.clearTimeout(syncToastTimerRef.current);
+        syncToastTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 1000);
@@ -88,10 +117,36 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    let authTimer: number | null = null;
 
     const hydrateSession = async () => {
       const res = await hydrateFromSupabaseIfSignedIn(stateRef.current);
-      if (!active || !res.email) return;
+      if (!active) return;
+
+      if (res.error) {
+        setSyncError(`Erro ao carregar dados da nuvem: ${res.error}`);
+        if (syncToastTimerRef.current !== null) {
+          window.clearTimeout(syncToastTimerRef.current);
+        }
+        syncToastTimerRef.current = window.setTimeout(() => {
+          setSyncError(null);
+          syncToastTimerRef.current = null;
+        }, 8000);
+        if (res.email) {
+          setSupabaseEmail(res.email);
+        }
+        return;
+      }
+
+      if (res.skippedDueToPendingSync) {
+        if (res.email) {
+          setSupabaseEmail(res.email);
+        }
+        return;
+      }
+
+      if (!res.email) return;
+      hydratedEmailRef.current = res.email;
       setSupabaseEmail(res.email);
       setState(res.state);
       saveLocalState(res.state);
@@ -108,11 +163,34 @@ export default function App() {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
+      const sessionEmail = session?.user?.email ?? null;
+
+      if (event === 'TOKEN_REFRESHED') {
+        if (sessionEmail && hydratedEmailRef.current === sessionEmail) {
+          return;
+        }
+      }
+
       if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') && session?.user) {
-        void hydrateSession();
+        if (event === 'SIGNED_IN' && sessionEmail && hydratedEmailRef.current === sessionEmail) {
+          return;
+        }
+        if (authTimer !== null) {
+          window.clearTimeout(authTimer);
+        }
+        authTimer = window.setTimeout(() => {
+          authTimer = null;
+          void hydrateSession();
+        }, 0);
       } else if (event === 'SIGNED_OUT') {
+        if (authTimer !== null) {
+          window.clearTimeout(authTimer);
+          authTimer = null;
+        }
+        hydratedEmailRef.current = null;
         clearLocalState();
         const fresh = createStarterState();
+        setSyncError(null);
         setSupabaseEmail(undefined);
         setState(fresh);
         setActiveTab('packs');
@@ -125,6 +203,10 @@ export default function App() {
 
     return () => {
       active = false;
+      if (authTimer !== null) {
+        window.clearTimeout(authTimer);
+        authTimer = null;
+      }
       subscription.unsubscribe();
     };
   }, []);
@@ -279,11 +361,38 @@ export default function App() {
     setShowAdminPanel(true);
   };
 
+  const dismissSyncError = () => {
+    setSyncError(null);
+    if (syncToastTimerRef.current !== null) {
+      window.clearTimeout(syncToastTimerRef.current);
+      syncToastTimerRef.current = null;
+    }
+  };
+
+  const syncErrorBanner = syncError ? (
+    <div
+      role="alert"
+      data-testid="supabase-sync-error-banner"
+      className="fixed top-3 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-1.5rem)] max-w-md rounded-lg bg-[#2A0E16]/95 border border-rose-500/60 px-3 py-2 shadow-lg backdrop-blur-sm flex items-start justify-between gap-3 text-xs text-rose-100"
+    >
+      <p className="leading-snug break-words">{syncError}</p>
+      <button
+        type="button"
+        onClick={dismissSyncError}
+        aria-label="Fechar aviso de sincronização"
+        className="shrink-0 text-rose-300 hover:text-white font-semibold cursor-pointer px-1"
+      >
+        ✕
+      </button>
+    </div>
+  ) : null;
+
   // === TITLE / ARRIVAL SCREEN ===
   if (gamePhase === 'title') {
     return (
       <main className="min-h-[100dvh] flex items-center justify-center px-4 py-8 relative overflow-hidden">
         <OfflineIndicator />
+        {syncErrorBanner}
 
         <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
           <div className="lg:col-span-6 space-y-5 text-center lg:text-left">
@@ -357,6 +466,7 @@ export default function App() {
     return (
       <>
         <OfflineIndicator />
+        {syncErrorBanner}
         <StarterPickerScreen catalog={catalog} onConfirmStarter={handleConfirmStarter} />
       </>
     );
@@ -376,6 +486,7 @@ export default function App() {
   return (
     <div className={isFullscreenBattle ? 'h-[100dvh] overflow-hidden flex flex-col' : 'min-h-[100dvh] flex flex-col'}>
       <OfflineIndicator />
+      {syncErrorBanner}
 
       {/* Single Compact Top Header (hidden during active 100dvh Arena match) */}
       {!isFullscreenBattle && (

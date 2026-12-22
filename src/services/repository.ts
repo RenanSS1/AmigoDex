@@ -348,7 +348,9 @@ export function chooseStarterCard(
   };
 
   saveLocalState(nextState);
-  syncStarterChoiceToSupabase(nextCardState).catch((err) => console.warn('[Supabase Sync]', err));
+  void enqueueSupabaseSync('syncStarterChoiceToSupabase', () =>
+    syncStarterChoiceToSupabase(nextCardState, nextState.profile.displayName, nextState.profile.avatarUrl)
+  );
   return { nextState };
 }
 
@@ -433,7 +435,9 @@ export function applyPackOpening(
 
   saveLocalState(nextState);
   if (!isDevInfinite) {
-    syncPackToSupabase(nextState, source, pulls).catch((err) => console.warn('[Supabase Sync]', err));
+    void enqueueSupabaseSync('syncPackToSupabase', () =>
+      syncPackToSupabase(nextState, source, pulls)
+    );
   }
   return { nextState, pulls };
 }
@@ -469,8 +473,9 @@ export function applyEvolution(
   };
   saveLocalState(nextState);
   if (!isDevFree) {
-    syncUserCardToSupabase(nextState.inventory[cardId]).catch((err) =>
-      console.warn('[Supabase Sync]', err)
+    const updatedCard = nextState.inventory[cardId];
+    void enqueueSupabaseSync('syncUserCardToSupabase', () =>
+      syncUserCardToSupabase(updatedCard)
     );
   }
   return { nextState, newStage: nextStage };
@@ -623,17 +628,20 @@ export async function applyBattleOutcome(
     let serial = nextSerialCounter;
     if (isSupabaseConfigured && supabase) {
       try {
-        const { data: sessionData } = await supabase.auth.getSession();
+        const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+        assertNoSupabaseError('auth.getSession (claim_creator_card)', sessionErr);
         if (sessionData.session) {
           const { data: rpcSerial, error } = await supabase.rpc('claim_creator_card', {
             p_card_id: CREATOR_CARD_ID,
           });
-          if (!error && typeof rpcSerial === 'number') {
+          if (error) {
+            console.error('[Supabase Sync Error]', 'rpc.claim_creator_card', error);
+          } else if (typeof rpcSerial === 'number') {
             serial = rpcSerial;
           }
         }
-      } catch {
-        // Fallback to local serial
+      } catch (err) {
+        console.error('[Supabase Sync Error]', 'claim_creator_card', err);
       }
     }
     unlockedCreatorSerial = serial;
@@ -675,7 +683,9 @@ export async function applyBattleOutcome(
   };
 
   saveLocalState(nextState);
-  syncBattleToSupabase(nextState, params).catch((err) => console.warn('[Supabase Sync]', err));
+  void enqueueSupabaseSync('syncBattleToSupabase', () =>
+    syncBattleToSupabase(nextState, params)
+  );
   return {
     nextState,
     unlockedCreatorSerial,
@@ -711,7 +721,9 @@ export function updateActiveDeck(state: PersistedAppState, cardIds: string[]): P
   saveLocalState(nextState);
   const updatedDeck = nextSaved.find((d) => d.id === activeId);
   if (updatedDeck) {
-    syncDeckToSupabase(updatedDeck, true).catch((err) => console.warn('[Supabase Sync]', err));
+    void enqueueSupabaseSync('syncDeckToSupabase', () =>
+      syncDeckToSupabase(updatedDeck, true)
+    );
   }
   return nextState;
 }
@@ -786,8 +798,8 @@ export function saveDeck(
     activeDeckIds: activeDeck.cardIds,
   };
   saveLocalState(nextState);
-  syncDeckToSupabase(savedDeck, savedDeck.id === activeDeck.id).catch((err) =>
-    console.warn('[Supabase Sync]', err)
+  void enqueueSupabaseSync('syncDeckToSupabase', () =>
+    syncDeckToSupabase(savedDeck, savedDeck.id === activeDeck.id)
   );
   return { nextState, savedDeck };
 }
@@ -801,7 +813,9 @@ export function selectActiveDeck(state: PersistedAppState, deckId: string): Pers
     activeDeckIds: found.cardIds,
   };
   saveLocalState(nextState);
-  syncActiveDeckSelectionToSupabase(found).catch((err) => console.warn('[Supabase Sync]', err));
+  void enqueueSupabaseSync('syncActiveDeckSelectionToSupabase', () =>
+    syncActiveDeckSelectionToSupabase(found)
+  );
   return nextState;
 }
 
@@ -822,8 +836,8 @@ export function deleteSavedDeck(state: PersistedAppState, deckId: string): Persi
     activeDeckIds: nextActive.cardIds,
   };
   saveLocalState(nextState);
-  syncDeleteDeckToSupabase(deckId, nextActive).catch((err) =>
-    console.warn('[Supabase Sync]', err)
+  void enqueueSupabaseSync('syncDeleteDeckToSupabase', () =>
+    syncDeleteDeckToSupabase(deckId, nextActive)
   );
   return nextState;
 }
@@ -835,7 +849,9 @@ export function saveAdminCard(state: PersistedAppState, card: CardDefinition): P
     customCards: [...filtered, card],
   };
   saveLocalState(nextState);
-  syncAdminCardToSupabase(card).catch((err) => console.warn('[Supabase Sync]', err));
+  void enqueueSupabaseSync('syncAdminCardToSupabase', () =>
+    syncAdminCardToSupabase(card)
+  );
   return nextState;
 }
 
@@ -1042,26 +1058,100 @@ export function buildHydratedStateFromRemote(params: {
   return migrateRemovedVariants(nextState);
 }
 
+export interface SupabaseErrorLike {
+  message?: string;
+  code?: string;
+  details?: string;
+  hint?: string;
+}
+
+export function assertNoSupabaseError(step: string, error: SupabaseErrorLike | null | undefined): void {
+  if (!error) return;
+  console.error('[Supabase Sync Error]', step, error);
+  const codeSuffix = error.code ? ` (${error.code})` : '';
+  throw new Error(`${step}: ${error.message || 'Erro desconhecido no Supabase'}${codeSuffix}`);
+}
+
+type SyncErrorListener = (message: string, step: string) => void;
+const syncErrorListeners = new Set<SyncErrorListener>();
+
+export function subscribeSupabaseSyncError(listener: SyncErrorListener): () => void {
+  syncErrorListeners.add(listener);
+  return () => {
+    syncErrorListeners.delete(listener);
+  };
+}
+
+function notifySupabaseSyncError(step: string, err: unknown): void {
+  const message =
+    err instanceof Error && err.message
+      ? err.message
+      : `Falha ao sincronizar (${step}).`;
+  console.error('[Supabase Sync Error]', step, err);
+  for (const listener of syncErrorListeners) {
+    try {
+      listener(message, step);
+    } catch {
+      // Ignore UI listener errors
+    }
+  }
+}
+
+let pendingSyncCount = 0;
+let syncQueue: Promise<void> = Promise.resolve();
+
+export function hasPendingSupabaseSync(): boolean {
+  return pendingSyncCount > 0;
+}
+
+function enqueueSupabaseSync(step: string, task: () => Promise<void>): Promise<void> {
+  pendingSyncCount += 1;
+  const run = syncQueue
+    .catch(() => undefined)
+    .then(async () => {
+      try {
+        await task();
+      } catch (err) {
+        notifySupabaseSyncError(step, err);
+      } finally {
+        pendingSyncCount = Math.max(0, pendingSyncCount - 1);
+      }
+    });
+  syncQueue = run;
+  return run;
+}
+
 export async function hydrateFromSupabaseIfSignedIn(
   fallbackState: PersistedAppState
-): Promise<{ state: PersistedAppState; email?: string }> {
+): Promise<{
+  state: PersistedAppState;
+  email?: string;
+  skippedDueToPendingSync?: boolean;
+  error?: string;
+}> {
   if (!isSupabaseConfigured || !supabase) {
     return { state: fallbackState };
   }
   try {
-    const { data: sessionData } = await supabase.auth.getSession();
+    const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+    assertNoSupabaseError('auth.getSession (hydrate)', sessionErr);
     const user = sessionData.session?.user;
     if (!user) {
       return { state: fallbackState };
     }
 
-    const [
-      { data: profileRow },
-      { data: userCardsRows },
-      { data: deckRows },
-      { data: remoteCards },
-      { data: wonBattlesRows },
-    ] = await Promise.all([
+    if (hasPendingSupabaseSync()) {
+      return { state: fallbackState, email: user.email, skippedDueToPendingSync: true };
+    }
+
+    const displayNameFallback =
+      (user.user_metadata?.full_name as string | undefined) ||
+      user.email?.split('@')[0] ||
+      'Desafiante';
+    const avatarUrlFallback =
+      (user.user_metadata?.avatar_url as string | undefined) || null;
+
+    const [profileRes, userCardsRes, decksRes, remoteCardsRes, wonBattlesRes] = await Promise.all([
       supabase.from('profiles').select('*').eq('id', user.id).maybeSingle(),
       supabase.from('user_cards').select('*').eq('user_id', user.id),
       supabase
@@ -1078,38 +1168,116 @@ export async function hydrateFromSupabaseIfSignedIn(
         .neq('mode', 'pvp'),
     ]);
 
-    const wonBattleOpponentIds = (wonBattlesRows ?? [])
+    if (profileRes.error) {
+      console.error('[Supabase Sync Error]', 'hydrate.profiles.select', profileRes.error);
+      return { state: fallbackState, email: user.email, error: profileRes.error.message };
+    }
+
+    if (userCardsRes.error) {
+      console.error('[Supabase Sync Error]', 'hydrate.user_cards.select', userCardsRes.error);
+      return { state: fallbackState, email: user.email, error: userCardsRes.error.message };
+    }
+
+    if (decksRes.error) {
+      console.error('[Supabase Sync Error]', 'hydrate.decks.select', decksRes.error);
+    }
+    if (remoteCardsRes.error) {
+      console.error('[Supabase Sync Error]', 'hydrate.cards.select', remoteCardsRes.error);
+    }
+    if (wonBattlesRes.error) {
+      console.error('[Supabase Sync Error]', 'hydrate.battles.select', wonBattlesRes.error);
+    }
+
+    let profileRow = (profileRes.data as RemoteProfileRow | null) ?? null;
+
+    // Se o usuário foi criado antes do trigger existir, tenta criar a linha em public.profiles
+    if (!profileRow) {
+      const { data: createdProfile, error: upsertProfileErr } = await supabase
+        .from('profiles')
+        .upsert(
+          {
+            id: user.id,
+            display_name: displayNameFallback,
+            avatar_url: avatarUrlFallback,
+          },
+          { onConflict: 'id' }
+        )
+        .select('*')
+        .maybeSingle();
+
+      assertNoSupabaseError('hydrate.profiles.upsert', upsertProfileErr);
+      profileRow = (createdProfile as RemoteProfileRow | null) ?? null;
+    }
+
+    const wonBattleOpponentIds = (wonBattlesRes.data ?? [])
       .map((b) => b.opponent_id)
       .filter(Boolean) as string[];
 
     const hydrated = buildHydratedStateFromRemote({
       userId: user.id,
-      displayNameFallback:
-        (user.user_metadata?.full_name as string | undefined) ||
-        user.email?.split('@')[0] ||
-        'Desafiante',
-      profileRow: (profileRow as RemoteProfileRow | null) ?? null,
-      userCardsRows: (userCardsRows as RemoteUserCardRow[] | null) ?? [],
-      deckRows: (deckRows as RemoteDeckRow[] | null) ?? [],
-      remoteCards: (remoteCards as RemoteCardRow[] | null) ?? [],
+      displayNameFallback,
+      profileRow,
+      userCardsRows: (userCardsRes.data as RemoteUserCardRow[] | null) ?? [],
+      deckRows: decksRes.error ? null : ((decksRes.data as RemoteDeckRow[] | null) ?? []),
+      remoteCards: remoteCardsRes.error
+        ? null
+        : ((remoteCardsRes.data as RemoteCardRow[] | null) ?? []),
       wonBattleOpponentIds,
       devFlags: fallbackState.devFlags,
     });
 
     return { state: hydrated, email: user.email };
   } catch (err) {
-    console.warn('[Supabase Sync]', err);
-    return { state: fallbackState };
+    console.error('[Supabase Sync Error]', 'hydrateFromSupabaseIfSignedIn', err);
+    return {
+      state: fallbackState,
+      error: err instanceof Error ? err.message : 'Erro ao carregar dados da nuvem.',
+    };
   }
 }
 
-async function syncStarterChoiceToSupabase(item: UserCardState) {
+async function syncStarterChoiceToSupabase(
+  item: UserCardState,
+  displayNameFallback?: string,
+  avatarUrlFallback?: string
+) {
   if (!isSupabaseConfigured || !supabase) return;
-  const { data } = await supabase.auth.getSession();
-  const uid = data.session?.user?.id;
+  const { data, error: sessionErr } = await supabase.auth.getSession();
+  assertNoSupabaseError('auth.getSession (starter)', sessionErr);
+  const user = data.session?.user;
+  const uid = user?.id;
   if (!uid) return;
 
-  await supabase.from('profiles').update({ has_chosen_starter: true }).eq('id', uid);
+  const { data: updatedProfile, error: updateProfileErr } = await supabase
+    .from('profiles')
+    .update({ has_chosen_starter: true })
+    .eq('id', uid)
+    .select('id')
+    .maybeSingle();
+  assertNoSupabaseError('syncStarterChoice.profiles.update', updateProfileErr);
+
+  if (!updatedProfile) {
+    const resolvedName =
+      displayNameFallback ||
+      (user?.user_metadata?.full_name as string | undefined) ||
+      user?.email?.split('@')[0] ||
+      'Desafiante';
+    const resolvedAvatar =
+      avatarUrlFallback ||
+      (user?.user_metadata?.avatar_url as string | undefined) ||
+      null;
+    const { error: upsertProfileErr } = await supabase.from('profiles').upsert(
+      {
+        id: uid,
+        display_name: resolvedName,
+        avatar_url: resolvedAvatar,
+        has_chosen_starter: true,
+      },
+      { onConflict: 'id' }
+    );
+    assertNoSupabaseError('syncStarterChoice.profiles.upsert', upsertProfileErr);
+  }
+
   await syncUserCardToSupabase(item);
 }
 
@@ -1119,17 +1287,19 @@ async function syncPackToSupabase(
   pulls: PackPullItem[]
 ) {
   if (!isSupabaseConfigured || !supabase) return;
-  const { data } = await supabase.auth.getSession();
+  const { data, error: sessionErr } = await supabase.auth.getSession();
+  assertNoSupabaseError('auth.getSession (pack)', sessionErr);
   const uid = data.session?.user?.id;
   if (!uid) return;
 
-  await supabase.from('pack_openings').insert({
+  const { error: insertPackErr } = await supabase.from('pack_openings').insert({
     user_id: uid,
     source: source === 'daily' ? 'daily' : 'coins',
     card_ids: pulls.map((p) => p.card.id),
   });
+  assertNoSupabaseError('syncPack.pack_openings.insert', insertPackErr);
 
-  await supabase
+  const { error: updateProfileErr } = await supabase
     .from('profiles')
     .update({
       coins: state.profile.coins,
@@ -1141,6 +1311,7 @@ async function syncPackToSupabase(
       packs_since_rare: state.profile.packsSinceRare,
     })
     .eq('id', uid);
+  assertNoSupabaseError('syncPack.profiles.update', updateProfileErr);
 
   for (const pull of pulls) {
     const item = state.inventory[pull.card.id];
@@ -1150,11 +1321,12 @@ async function syncPackToSupabase(
 
 async function syncUserCardToSupabase(item: UserCardState) {
   if (!isSupabaseConfigured || !supabase) return;
-  const { data } = await supabase.auth.getSession();
+  const { data, error: sessionErr } = await supabase.auth.getSession();
+  assertNoSupabaseError('auth.getSession (user_card)', sessionErr);
   const uid = data.session?.user?.id;
   if (!uid) return;
 
-  await supabase.from('user_cards').upsert(
+  const { error: upsertErr } = await supabase.from('user_cards').upsert(
     {
       user_id: uid,
       card_id: item.cardId,
@@ -1164,23 +1336,26 @@ async function syncUserCardToSupabase(item: UserCardState) {
     },
     { onConflict: 'user_id,card_id' }
   );
+  assertNoSupabaseError(`syncUserCard.upsert (${item.cardId})`, upsertErr);
 }
 
 async function syncDeckToSupabase(deck: SavedDeck, isActive: boolean) {
   if (!isSupabaseConfigured || !supabase) return;
-  const { data } = await supabase.auth.getSession();
+  const { data, error: sessionErr } = await supabase.auth.getSession();
+  assertNoSupabaseError('auth.getSession (deck)', sessionErr);
   const uid = data.session?.user?.id;
   if (!uid) return;
 
   if (isActive) {
-    await supabase
+    const { error: deactivateErr } = await supabase
       .from('decks')
       .update({ is_active: false })
       .eq('user_id', uid)
       .neq('client_deck_id', deck.id);
+    assertNoSupabaseError('syncDeck.decks.deactivateOthers', deactivateErr);
   }
 
-  await supabase.from('decks').upsert(
+  const { error: upsertErr } = await supabase.from('decks').upsert(
     {
       user_id: uid,
       client_deck_id: deck.id,
@@ -1192,21 +1367,24 @@ async function syncDeckToSupabase(deck: SavedDeck, isActive: boolean) {
     },
     { onConflict: 'user_id,client_deck_id' }
   );
+  assertNoSupabaseError('syncDeck.decks.upsert', upsertErr);
 }
 
 async function syncActiveDeckSelectionToSupabase(activeDeck: SavedDeck) {
   if (!isSupabaseConfigured || !supabase) return;
-  const { data } = await supabase.auth.getSession();
+  const { data, error: sessionErr } = await supabase.auth.getSession();
+  assertNoSupabaseError('auth.getSession (active_deck)', sessionErr);
   const uid = data.session?.user?.id;
   if (!uid) return;
 
-  await supabase
+  const { error: deactivateErr } = await supabase
     .from('decks')
     .update({ is_active: false })
     .eq('user_id', uid)
     .neq('client_deck_id', activeDeck.id);
+  assertNoSupabaseError('syncActiveDeck.decks.deactivateOthers', deactivateErr);
 
-  await supabase.from('decks').upsert(
+  const { error: upsertErr } = await supabase.from('decks').upsert(
     {
       user_id: uid,
       client_deck_id: activeDeck.id,
@@ -1218,19 +1396,22 @@ async function syncActiveDeckSelectionToSupabase(activeDeck: SavedDeck) {
     },
     { onConflict: 'user_id,client_deck_id' }
   );
+  assertNoSupabaseError('syncActiveDeck.decks.upsert', upsertErr);
 }
 
 async function syncDeleteDeckToSupabase(deletedDeckId: string, nextActiveDeck: SavedDeck) {
   if (!isSupabaseConfigured || !supabase) return;
-  const { data } = await supabase.auth.getSession();
+  const { data, error: sessionErr } = await supabase.auth.getSession();
+  assertNoSupabaseError('auth.getSession (delete_deck)', sessionErr);
   const uid = data.session?.user?.id;
   if (!uid) return;
 
-  await supabase
+  const { error: deleteErr } = await supabase
     .from('decks')
     .delete()
     .eq('user_id', uid)
     .eq('client_deck_id', deletedDeckId);
+  assertNoSupabaseError('syncDeleteDeck.decks.delete', deleteErr);
 
   await syncActiveDeckSelectionToSupabase(nextActiveDeck);
 }
@@ -1240,19 +1421,21 @@ async function syncBattleToSupabase(
   params: { mode: BattleMode; opponentId: string; won: boolean; turns: number }
 ) {
   if (!isSupabaseConfigured || !supabase) return;
-  const { data } = await supabase.auth.getSession();
+  const { data, error: sessionErr } = await supabase.auth.getSession();
+  assertNoSupabaseError('auth.getSession (battle)', sessionErr);
   const uid = data.session?.user?.id;
   if (!uid) return;
 
-  await supabase.from('battles').insert({
+  const { error: insertBattleErr } = await supabase.from('battles').insert({
     player_id: uid,
     mode: params.mode,
     opponent_id: params.opponentId,
     won: params.won,
     turns: params.turns,
   });
+  assertNoSupabaseError('syncBattle.battles.insert', insertBattleErr);
 
-  await supabase
+  const { error: updateProfileErr } = await supabase
     .from('profiles')
     .update({
       level: state.profile.level,
@@ -1264,11 +1447,12 @@ async function syncBattleToSupabase(
       cleared_pve_ids: state.profile.clearedPveIds,
     })
     .eq('id', uid);
+  assertNoSupabaseError('syncBattle.profiles.update', updateProfileErr);
 }
 
 async function syncAdminCardToSupabase(card: CardDefinition) {
   if (!isSupabaseConfigured || !supabase) return;
-  await supabase.from('cards').upsert({
+  const { error: upsertErr } = await supabase.from('cards').upsert({
     id: card.id,
     season_id: card.seasonId,
     character_slug: card.characterSlug,
@@ -1295,4 +1479,5 @@ async function syncAdminCardToSupabase(card: CardDefinition) {
     moves: card.moves,
     image_url: card.imageUrl ?? '',
   });
+  assertNoSupabaseError('syncAdminCard.cards.upsert', upsertErr);
 }
