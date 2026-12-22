@@ -63,6 +63,7 @@ import {
 import { NEUTRAL_CARD_TILT, computeCardTilt } from './cardTilt';
 import {
   chooseNextAiAction,
+  concedeMatch,
   createArenaMatch,
   endTurn,
   executeAttack,
@@ -73,6 +74,7 @@ import {
   isOutOfResources,
   makePowerCrystalCard,
   playHandCard,
+  resolveMatchOutcome,
   type BoardMinion,
   type HandCard,
 } from './arenaEngine';
@@ -2890,4 +2892,126 @@ test('Accessory system: deck sanitization, onboarding exclusion, repository pers
     type: 'play_card',
     handUid: 'e_acc',
   });
+});
+
+test('Arena endReason explicitly reports hp_zero, no_cards, and concede across match resolutions', () => {
+  const pinto = INITIAL_CARDS.find((c) => c.id === 'pinto_t1')!;
+  const jonathan = INITIAL_CARDS.find((c) => c.id === 'jonathan_t1')!;
+
+  const makeMinion = (card: CardDefinition, uid: string, overrides: Partial<BoardMinion> = {}): BoardMinion => ({
+    uid,
+    card,
+    stage: 1,
+    name: card.name,
+    cost: card.cost,
+    attack: 2,
+    hp: 3,
+    maxHp: 3,
+    shield: false,
+    taunt: false,
+    charge: false,
+    sleeping: false,
+    hasAttackedThisTurn: false,
+    primaryType: card.primaryType,
+    passiveName: card.passiveName,
+    passiveDesc: card.passiveDesc,
+    adminGuardUsed: false,
+    autoHuntStacks: 0,
+    ...overrides,
+  });
+
+  const makeHandCard = (card: CardDefinition, uid: string): HandCard => ({
+    uid,
+    isCoin: false,
+    cardKind: card.cardKind ?? 'miniao',
+    cost: card.cost,
+    card,
+    stage: 1,
+    name: card.name,
+    attack: 2,
+    hp: 3,
+    taunt: false,
+    shield: false,
+    charge: false,
+    primaryType: card.primaryType,
+    passiveName: card.passiveName,
+    passiveDesc: card.passiveDesc,
+  });
+
+  // 1. Fresh match starts with endReason === null
+  const baseMatch = createArenaMatch({
+    playerCards: [{ card: jonathan, stage: 1 }],
+    enemyCards: [{ card: pinto, stage: 1 }],
+    playerGoesFirst: true,
+    rng: () => 0.1,
+  });
+  assert.equal(baseMatch.winner, null);
+  assert.equal(baseMatch.endReason, null);
+
+  // 2. Hero HP <= 0 sets endReason === 'hp_zero'
+  const lethalMatch: typeof baseMatch = {
+    ...baseMatch,
+    activeSide: 'player',
+    winner: null,
+    endReason: null,
+    player: {
+      ...baseMatch.player,
+      heroHp: 20,
+      board: [makeMinion(jonathan, 'p_atk', { attack: 5, hp: 5, maxHp: 5 })],
+      hand: [makeHandCard(jonathan, 'p_h')],
+      deck: [],
+    },
+    enemy: {
+      ...baseMatch.enemy,
+      heroHp: 3,
+      board: [],
+      hand: [makeHandCard(pinto, 'e_h')],
+      deck: [],
+    },
+  };
+  const afterLethal = executeAttack(lethalMatch, 'p_atk', { type: 'hero' });
+  assert.equal(afterLethal.winner, 'player');
+  assert.equal(afterLethal.endReason, 'hp_zero');
+
+  // 3. Empty board + empty hand + empty deck sets endReason === 'no_cards'
+  const noCardsMatch: typeof baseMatch = {
+    ...baseMatch,
+    activeSide: 'player',
+    winner: null,
+    endReason: null,
+    player: {
+      ...baseMatch.player,
+      heroHp: 20,
+      board: [makeMinion(jonathan, 'p_last', { attack: 1, hp: 1, maxHp: 1 })],
+      hand: [],
+      deck: [],
+    },
+    enemy: {
+      ...baseMatch.enemy,
+      heroHp: 20,
+      board: [makeMinion(pinto, 'e_wall', { attack: 3, hp: 5, maxHp: 5 })],
+      hand: [makeHandCard(pinto, 'e_h')],
+      deck: [],
+    },
+  };
+  const afterNoCards = executeAttack(noCardsMatch, 'p_last', { type: 'minion', uid: 'e_wall' });
+  assert.equal(afterNoCards.winner, 'enemy');
+  assert.equal(afterNoCards.endReason, 'no_cards');
+
+  // 4. resolveMatchOutcome respects priority: hp_zero over no_cards
+  const bothOutcome = resolveMatchOutcome(
+    { ...baseMatch.player, heroHp: 0, board: [], hand: [], deck: [] },
+    { ...baseMatch.enemy, heroHp: 10, board: [], hand: [], deck: [] },
+    'player'
+  );
+  assert.deepEqual(bothOutcome, { winner: 'enemy', endReason: 'hp_zero' });
+
+  // 5. concedeMatch sets endReason === 'concede' and picks the opposing winner
+  const afterPlayerConcede = concedeMatch(baseMatch, 'player');
+  assert.equal(afterPlayerConcede.winner, 'enemy');
+  assert.equal(afterPlayerConcede.endReason, 'concede');
+
+  const afterEnemyConcede = concedeMatch(baseMatch, 'enemy');
+  assert.equal(afterEnemyConcede.winner, 'player');
+  assert.equal(afterEnemyConcede.endReason, 'concede');
 });

@@ -4,6 +4,8 @@ import type { CardDefinition, CardKind, ElementType, EvolutionStage } from './ty
 
 export type BattleSide = 'player' | 'enemy';
 
+export type ArenaEndReason = 'hp_zero' | 'no_cards' | 'concede';
+
 export const POWER_CRYSTAL_CARD_ID = 'power_crystal_coin';
 export const MAX_BOARD_SIZE = 4;
 export const MAX_HAND_SIZE = 7;
@@ -100,6 +102,7 @@ export interface ArenaMatchState {
   player: PlayerSideState;
   enemy: PlayerSideState;
   winner: BattleSide | null;
+  endReason?: ArenaEndReason | null;
   log: string[];
   recentEvents: ArenaEvent[];
   nextUid: number;
@@ -382,6 +385,7 @@ export function createArenaMatch(params: {
       activeSynergies: [],
     },
     winner: null,
+    endReason: null,
     log: [
       playerGoesFirst
         ? 'Você começa em 1º (3 cartas, 1/1 Poder).'
@@ -405,39 +409,77 @@ export function isOutOfResources(
   return !hasPlayableHandResource && !hasPlayableDeckResource;
 }
 
+export interface ArenaMatchOutcome {
+  winner: BattleSide | null;
+  endReason: ArenaEndReason | null;
+}
+
 /**
- * Resolve o vencedor da partida após todos os efeitos pendentes da ação/fim de turno.
+ * Resolve o vencedor e o motivo explícito do encerramento da partida após todos os
+ * efeitos pendentes da ação/fim de turno.
  * Condições de derrota:
- * 1) HP do Herói <= 0
- * 2) Sem recursos: campo vazio && mão vazia && deck vazio (derrota imediata)
+ * 1) HP do Herói <= 0 ('hp_zero')
+ * 2) Sem recursos: campo vazio && mão vazia && deck vazio ('no_cards')
  */
-export function resolveMatchWinner(
+export function resolveMatchOutcome(
   player: PlayerSideState,
   enemy: PlayerSideState,
   activeSide: BattleSide
-): BattleSide | null {
+): ArenaMatchOutcome {
   const playerLostByHp = player.heroHp <= 0;
   const enemyLostByHp = enemy.heroHp <= 0;
 
   if (playerLostByHp && enemyLostByHp) {
-    return activeSide;
+    return { winner: activeSide, endReason: 'hp_zero' };
   }
-  if (enemyLostByHp) return 'player';
-  if (playerLostByHp) return 'enemy';
+  if (enemyLostByHp) return { winner: 'player', endReason: 'hp_zero' };
+  if (playerLostByHp) return { winner: 'enemy', endReason: 'hp_zero' };
 
   const playerOutOfResources = isOutOfResources(player);
   const enemyOutOfResources = isOutOfResources(enemy);
 
   if (playerOutOfResources && enemyOutOfResources) {
     if (player.heroHp !== enemy.heroHp) {
-      return player.heroHp > enemy.heroHp ? 'player' : 'enemy';
+      return {
+        winner: player.heroHp > enemy.heroHp ? 'player' : 'enemy',
+        endReason: 'no_cards',
+      };
     }
-    return activeSide;
+    return { winner: activeSide, endReason: 'no_cards' };
   }
-  if (enemyOutOfResources) return 'player';
-  if (playerOutOfResources) return 'enemy';
+  if (enemyOutOfResources) return { winner: 'player', endReason: 'no_cards' };
+  if (playerOutOfResources) return { winner: 'enemy', endReason: 'no_cards' };
 
-  return null;
+  return { winner: null, endReason: null };
+}
+
+export function resolveMatchWinner(
+  player: PlayerSideState,
+  enemy: PlayerSideState,
+  activeSide: BattleSide
+): BattleSide | null {
+  return resolveMatchOutcome(player, enemy, activeSide).winner;
+}
+
+/**
+ * Encerra a partida imediatamente por desistência/saída voluntária.
+ */
+export function concedeMatch(
+  state: ArenaMatchState,
+  concedingSide: BattleSide = 'player'
+): ArenaMatchState {
+  if (state.winner) return state;
+  const winner = getOtherSide(concedingSide);
+  const msg =
+    concedingSide === 'player'
+      ? 'Você desistiu da partida.'
+      : 'Oponente desistiu da partida.';
+  return {
+    ...state,
+    winner,
+    endReason: 'concede',
+    log: [msg, ...state.log].slice(0, 12),
+  };
 }
 
 function appendOutOfResourcesLog(
@@ -633,7 +675,7 @@ export function endTurn(state: ArenaMatchState): ArenaMatchState {
   const syncedNextSideState = withSyncedSynergies(drawn.sideState);
   const nextPlayer = endingSide === 'player' ? updatedEndingState : syncedNextSideState;
   const nextEnemy = endingSide === 'enemy' ? updatedEndingState : syncedNextSideState;
-  const winner = resolveMatchWinner(nextPlayer, nextEnemy, nextSide);
+  const { winner, endReason } = resolveMatchOutcome(nextPlayer, nextEnemy, nextSide);
   const finalLog = appendOutOfResourcesLog(drawn.log, winner, nextPlayer, nextEnemy);
 
   return {
@@ -643,6 +685,7 @@ export function endTurn(state: ArenaMatchState): ArenaMatchState {
     player: nextPlayer,
     enemy: nextEnemy,
     winner,
+    endReason,
     recentEvents: drawn.events,
     nextUid: drawn.nextUid,
     log: finalLog,
@@ -822,7 +865,7 @@ export function playHandCard(
     });
     const nextPlayer = side === 'player' ? nextSideState : oppState;
     const nextEnemy = side === 'enemy' ? nextSideState : oppState;
-    const winner = resolveMatchWinner(nextPlayer, nextEnemy, side);
+    const { winner, endReason } = resolveMatchOutcome(nextPlayer, nextEnemy, side);
     const coinLog = appendOutOfResourcesLog(
       [
         `${side === 'player' ? 'Você' : 'Inimigo'} usou Cristal de Poder (+1 Poder).`,
@@ -837,6 +880,7 @@ export function playHandCard(
       player: nextPlayer,
       enemy: nextEnemy,
       winner,
+      endReason,
       recentEvents: ev.events,
       nextUid: ev.nextId,
       log: coinLog,
@@ -922,14 +966,17 @@ export function playHandCard(
     });
     const nextPlayer = side === 'player' ? nextSideState : oppState;
     const nextEnemy = side === 'enemy' ? nextSideState : oppState;
-    const winner = state.winner ?? resolveMatchWinner(nextPlayer, nextEnemy, side);
-    const finalLog = appendOutOfResourcesLog(log, winner, nextPlayer, nextEnemy);
+    const resolved = state.winner
+      ? { winner: state.winner, endReason: state.endReason ?? null }
+      : resolveMatchOutcome(nextPlayer, nextEnemy, side);
+    const finalLog = appendOutOfResourcesLog(log, resolved.winner, nextPlayer, nextEnemy);
 
     return {
       ...state,
       player: nextPlayer,
       enemy: nextEnemy,
-      winner,
+      winner: resolved.winner,
+      endReason: resolved.endReason,
       recentEvents: events,
       nextUid,
       log: finalLog,
@@ -1325,14 +1372,17 @@ export function playHandCard(
   });
   const nextPlayer = side === 'player' ? nextSideState : nextOppState;
   const nextEnemy = side === 'enemy' ? nextSideState : nextOppState;
-  const winner = state.winner ?? resolveMatchWinner(nextPlayer, nextEnemy, side);
-  const finalLog = appendOutOfResourcesLog(log, winner, nextPlayer, nextEnemy);
+  const resolved = state.winner
+    ? { winner: state.winner, endReason: state.endReason ?? null }
+    : resolveMatchOutcome(nextPlayer, nextEnemy, side);
+  const finalLog = appendOutOfResourcesLog(log, resolved.winner, nextPlayer, nextEnemy);
 
   return {
     ...state,
     player: nextPlayer,
     enemy: nextEnemy,
-    winner,
+    winner: resolved.winner,
+    endReason: resolved.endReason,
     recentEvents: events,
     nextUid,
     log: finalLog,
@@ -1429,7 +1479,7 @@ export function executeAttack(
     const nextOppState = withSyncedSynergies({ ...oppState, heroHp: nextOppHeroHp });
     const nextPlayer = side === 'player' ? nextSideState : nextOppState;
     const nextEnemy = side === 'enemy' ? nextSideState : nextOppState;
-    const winner = resolveMatchWinner(nextPlayer, nextEnemy, side);
+    const { winner, endReason } = resolveMatchOutcome(nextPlayer, nextEnemy, side);
     const finalLog = appendOutOfResourcesLog(log, winner, nextPlayer, nextEnemy);
 
     return {
@@ -1437,6 +1487,7 @@ export function executeAttack(
       player: nextPlayer,
       enemy: nextEnemy,
       winner,
+      endReason,
       recentEvents: ev.events,
       nextUid: ev.nextId,
       log: finalLog,
@@ -1591,7 +1642,7 @@ export function executeAttack(
   });
   const nextPlayer = side === 'player' ? nextSideState : nextOppState;
   const nextEnemy = side === 'enemy' ? nextSideState : nextOppState;
-  const winner = resolveMatchWinner(nextPlayer, nextEnemy, side);
+  const { winner, endReason } = resolveMatchOutcome(nextPlayer, nextEnemy, side);
   const finalLog = appendOutOfResourcesLog(log, winner, nextPlayer, nextEnemy);
 
   return {
@@ -1599,6 +1650,7 @@ export function executeAttack(
     player: nextPlayer,
     enemy: nextEnemy,
     winner,
+    endReason,
     recentEvents: events,
     nextUid,
     log: finalLog,

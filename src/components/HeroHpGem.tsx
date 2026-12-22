@@ -4,6 +4,7 @@ interface HeroHpGemProps {
   hp: number;
   maxHp?: number;
   isTargetable?: boolean;
+  isDefeated?: boolean;
   onClick?: () => void;
   testId?: string;
   label: string;
@@ -32,6 +33,7 @@ export const HeroHpGem: React.FC<HeroHpGemProps> = ({
   hp,
   maxHp = 20,
   isTargetable = false,
+  isDefeated = false,
   onClick,
   testId,
   label,
@@ -48,7 +50,8 @@ export const HeroHpGem: React.FC<HeroHpGemProps> = ({
   const glossGradId = `hp-gem-gloss-${uid}`;
 
   const safeMax = Math.max(1, maxHp);
-  const ratio = Math.max(0, Math.min(1, hp / safeMax));
+  const displayHp = isDefeated ? 0 : hp;
+  const ratio = isDefeated ? 0 : Math.max(0, Math.min(1, displayHp / safeMax));
 
   // Offset the liquid vertically inside the gem clipPath so transitions animate smoothly on HP change.
   // At 100% HP, lift the wave trough above CAVITY_TOP_Y so the elongated upper tip fills completely.
@@ -68,10 +71,13 @@ export const HeroHpGem: React.FC<HeroHpGemProps> = ({
       type={onClick ? 'button' : undefined}
       data-testid={testId}
       data-hp-ratio={ratio.toFixed(2)}
-      aria-label={`${label}: ${hp} HP`}
+      data-defeated={isDefeated ? 'true' : 'false'}
+      aria-label={`${label}: ${displayHp} HP`}
       onClick={onClick}
       className={`relative w-11 h-12 flex items-center justify-center shrink-0 select-none transition-transform duration-200 ${
-        isTargetable
+        isDefeated
+          ? 'hero-hp-gem-defeated scale-110 drop-shadow-[0_0_18px_rgba(244,63,94,0.95)]'
+          : isTargetable
           ? 'scale-105 cursor-pointer drop-shadow-[0_0_12px_rgba(244,63,94,0.92)] arena-direct-target-pulse'
           : onClick
           ? 'cursor-default'
@@ -86,10 +92,10 @@ export const HeroHpGem: React.FC<HeroHpGemProps> = ({
         <defs>
           {/* Outer brushed gold/copper metallic bezel */}
           <linearGradient id={frameGradId} x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor={isTargetable ? '#FECDD3' : '#FFF3C4'} />
-            <stop offset="32%" stopColor={isTargetable ? '#FB7185' : '#D9A74A'} />
-            <stop offset="68%" stopColor={isTargetable ? '#BE123C' : '#8A5A19'} />
-            <stop offset="100%" stopColor={isTargetable ? '#FDA4AF' : '#E7C16C'} />
+            <stop offset="0%" stopColor={isDefeated ? '#FDA4AF' : isTargetable ? '#FECDD3' : '#FFF3C4'} />
+            <stop offset="32%" stopColor={isDefeated ? '#9F1239' : isTargetable ? '#FB7185' : '#D9A74A'} />
+            <stop offset="68%" stopColor={isDefeated ? '#3F1D28' : isTargetable ? '#BE123C' : '#8A5A19'} />
+            <stop offset="100%" stopColor={isDefeated ? '#64748B' : isTargetable ? '#FDA4AF' : '#E7C16C'} />
           </linearGradient>
 
           {/* Copper/bronze inner bevel */}
@@ -294,6 +300,38 @@ export const HeroHpGem: React.FC<HeroHpGemProps> = ({
             strokeLinecap="round"
             strokeLinejoin="round"
           />
+
+          {/* Cracked / extinguished fracture lines when defeated */}
+          {isDefeated && (
+            <g aria-hidden="true">
+              <rect
+                x="6"
+                y={CAVITY_TOP_Y - 2}
+                width="34"
+                height={CAVITY_HEIGHT + 8}
+                fill="rgba(15, 23, 42, 0.45)"
+              />
+              <path
+                d="M19 8 L23 18 L18 27 L25 35 L21 44 M23 18 L31 22 L35 20 M18 27 L11 31"
+                fill="none"
+                stroke="#FFE4E6"
+                strokeOpacity="0.9"
+                strokeWidth="1.35"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M19 8 L23 18 L18 27 L25 35 L21 44 M23 18 L31 22 L35 20 M18 27 L11 31"
+                fill="none"
+                stroke="#F43F5E"
+                strokeOpacity="0.65"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                filter="blur(0.4px)"
+              />
+            </g>
+          )}
         </g>
 
         {/* Crisp inner crystal outline */}
@@ -361,15 +399,33 @@ export const HeroHpGem: React.FC<HeroHpGemProps> = ({
         />
       </svg>
 
+      {/* Short red/white flash overlay when defeated */}
+      {isDefeated && (
+        <span
+          aria-hidden="true"
+          className="hero-hp-gem-flash pointer-events-none absolute -inset-2 z-20 rounded-full"
+        />
+      )}
+
       {/* HP numeric readout centered on the wider lower-mid gem body */}
       <span
         data-testid={testId ? `${testId}-value` : undefined}
         className={`relative z-10 mt-[2px] font-mono-num tabular-nums text-[15px] font-extrabold leading-none drop-shadow-[0_1.5px_3px_rgba(0,0,0,0.98)] ${
-          hp <= 5 ? 'text-rose-100' : 'text-white'
+          isDefeated ? 'text-rose-200' : hp <= 5 ? 'text-rose-100' : 'text-white'
         }`}
       >
-        {hp}
+        {displayHp}
       </span>
+
+      {/* Quick 0 HP seal during end-of-battle cause animation */}
+      {isDefeated && (
+        <span
+          data-testid={testId ? `${testId}-defeated-badge` : undefined}
+          className="pointer-events-none absolute -bottom-3.5 left-1/2 -translate-x-1/2 z-30 whitespace-nowrap rounded border border-rose-300/95 bg-rose-950/95 px-1.5 py-[2px] font-mono-num text-[9.5px] font-extrabold leading-none text-rose-100 shadow-[0_0_12px_rgba(244,63,94,0.85)]"
+        >
+          0 HP
+        </span>
+      )}
     </Tag>
   );
 };

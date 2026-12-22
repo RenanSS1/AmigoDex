@@ -71,7 +71,10 @@ Cartas iguais não ficam paradas — servem para evoluir a mesma carta:
     - **2+ Suporte:** ao fim do turno do dono, cura `+1` de Vida do aliado mais ferido (ou `+1` do Herói).
     - **2+ Magia:** habilidades de **Entrada** de cartas `Magia` causam `+1` de dano extra (ou `1` de dano ao Herói inimigo se não tiver dano de entrada).
   - **Bloqueio de Herói:** não é possível atacar diretamente a Vida do Herói inimigo enquanto houver **qualquer carta inimiga** viva em campo (e cartas com **Provocar** têm prioridade obrigatória).
-  - **Condições de Derrota:** um lado perde imediatamente ao atingir **HP do Herói `<= 0`** ou ao ficar **sem recursos** (**campo vazio + mão vazia + deck vazio** após resolver todos os efeitos pendentes da ação/fim de turno). Quando o deck está vazio e há tentativa de compra, simplesmente nenhuma carta é comprada (sem dano extra ao Herói fora de ataques diretos e efeitos explícitos de cartas).
+  - **Condições de Derrota e Encerramento:** o estado da partida registra explicitamente `endReason` (`'hp_zero' | 'no_cards' | 'concede' | null`). Um lado perde imediatamente ao atingir **HP do Herói `<= 0`** (`hp_zero`), ao ficar **sem recursos** (**campo vazio + mão vazia + deck vazio** após resolver todos os efeitos pendentes da ação/fim de turno → `no_cards`) ou por desistência/saída voluntária (`concede`). Quando o deck está vazio e há tentativa de compra, simplesmente nenhuma carta é comprada (sem dano extra ao Herói fora de ataques diretos e efeitos explícitos de cartas).
+  - **Sequência de Fim de Batalha (2 Tempos):**
+    - **Tempo 1 (~800ms, mesa visível e input bloqueado):** anima a causa do fim da partida (`hp_zero` destaca o cristal de vida derrotado drenando até `0`, com leve tremor, flash curto, trinca e selo `0 HP`; `no_cards` pulsa a área vazia e o contador `0` do deck com a pílula `SEM CARTAS DISPONÍVEIS`; `concede` ou `prefers-reduced-motion` pulam direto para o Tempo 2).
+    - **Tempo 2 (Modal Final):** placa chanfrada azul-marinho profundo (`ArenaHudPrimitives`) com filete dourado (**VITÓRIA!**) ou vermelho/cobre (**DERROTA**), subtítulo curto com o motivo e exatamente 2 botões: **`Jogar novamente`** e **`OK`**.
 - **Fórmula Oficial de Precificação Justa:**
   - `Pontos = (ATQ × 1.0) + (VIDA × 0.75) + PesoPassiva`
   - **Peso da Passiva:** `none = 0` | `light = 0.75` | `medium = 1.5` | `strong = 2.5`

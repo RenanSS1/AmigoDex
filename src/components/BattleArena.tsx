@@ -4,14 +4,12 @@ import {
   AlertTriangle,
   ArrowLeft,
   Award,
-  Check,
   CheckCircle2,
   Coins,
   Heart,
   Layers,
   PackageOpen,
   Pencil,
-  Share2,
   Shield,
   ShieldCheck,
   Skull,
@@ -50,6 +48,7 @@ import {
   type BoardMinion,
   type DeckCardEntry,
   type HandCard,
+  type ArenaEndReason,
   type ArenaEvent,
   type ArenaMatchState,
 } from '../game/arenaEngine';
@@ -905,12 +904,35 @@ const PowerCrystalsHud: React.FC<{
   );
 };
 
+const END_BATTLE_CAUSE_DURATION_MS = 800;
+
+function getEndReasonSubtitle(reason: ArenaEndReason, won: boolean): string {
+  switch (reason) {
+    case 'hp_zero':
+      return won ? 'Vida do oponente zerada' : 'Sua vida chegou a 0';
+    case 'no_cards':
+      return won
+        ? 'Oponente ficou sem cartas disponíveis'
+        : 'Você ficou sem cartas disponíveis';
+    case 'concede':
+      return won ? 'Oponente desistiu da partida' : 'Você desistiu da partida';
+  }
+}
+
+function getEffectiveEndReason(match: ArenaMatchState): ArenaEndReason {
+  if (match.endReason) return match.endReason;
+  const loserSide = match.winner === 'player' ? 'enemy' : 'player';
+  return match[loserSide].heroHp <= 0 ? 'hp_zero' : 'no_cards';
+}
+
 const DeckCountBadge: React.FC<{
   count: number;
   testId?: string;
+  isHighlighted?: boolean;
 }> = ({
   count,
   testId = 'player-deck-counter',
+  isHighlighted = false,
 }) => {
   const label =
     count === 1 ? '1 carta restante no deck' : `${count} cartas restantes no deck`;
@@ -920,17 +942,23 @@ const DeckCountBadge: React.FC<{
       title={label}
       ariaLabel={label}
       shape="md"
-      tone="default"
-      surface="deep"
+      tone={isHighlighted ? 'rose' : 'default'}
+      surface={isHighlighted ? 'rose' : 'deep'}
       shadow
-      className="inline-flex shrink-0 select-none"
+      className={`inline-flex shrink-0 select-none ${
+        isHighlighted ? 'arena-no-cards-pulse scale-110 transition-transform' : ''
+      }`}
       innerClassName="flex items-center gap-1.5 px-2.5 py-1"
     >
       <Layers
-        className="text-[#E5C16C] shrink-0 w-3.5 h-3.5"
+        className={`${isHighlighted ? 'text-rose-200' : 'text-[#E5C16C]'} shrink-0 w-3.5 h-3.5`}
         aria-hidden="true"
       />
-      <span className="font-mono-num tabular-nums font-extrabold text-[#F6E2A5] leading-none text-xs">
+      <span
+        className={`font-mono-num tabular-nums font-extrabold leading-none text-xs ${
+          isHighlighted ? 'text-rose-100' : 'text-[#F6E2A5]'
+        }`}
+      >
         {count}
       </span>
     </ArenaChamferPlate>
@@ -971,6 +999,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   const [deckValidationError, setDeckValidationError] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<{
     won: boolean;
+    reason: ArenaEndReason;
     turns: number;
     rewardCoins: number;
     rewardXp: number;
@@ -978,10 +1007,12 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     isTrainingReplay: boolean;
     unlockedCreatorSerial?: number;
   } | null>(null);
-  const [shareCopied, setShareCopied] = useState(false);
+  const [endingPhase, setEndingPhase] = useState<'idle' | 'cause' | 'modal'>('idle');
 
   const battlefieldRef = useRef<HTMLElement | null>(null);
   const outcomeSubmittedRef = useRef(false);
+  const endingSequenceStartedRef = useRef(false);
+  const endBattleTimerRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const dragHandRef = useRef<{ uid: string; startY: number } | null>(null);
   const coinTimersRef = useRef<number[]>([]);
@@ -1002,6 +1033,13 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
       window.clearTimeout(id);
     }
     coinTimersRef.current = [];
+  };
+
+  const clearEndBattleTimer = () => {
+    if (endBattleTimerRef.current !== null) {
+      window.clearTimeout(endBattleTimerRef.current);
+      endBattleTimerRef.current = null;
+    }
   };
 
   const clearAnimTimers = () => {
@@ -1644,6 +1682,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   useEffect(() => () => {
     activeRunIdRef.current += 1;
     clearCoinTimers();
+    clearEndBattleTimer();
     clearAnimTimers();
   }, []);
 
@@ -1689,31 +1728,65 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     return { card, stage: inventory[validAccessoryId]?.stage ?? 1 };
   }, [activeDeck?.accessoryCardId, catalog, inventory]);
 
-  // Trigger win/loss resolution when match.winner appears (after pending impact animations finish)
+  // Trigger 2-phase win/loss choreography when match.winner appears (after pending impact animations finish)
   useEffect(() => {
-    if (!match?.winner || !selectedPreset || isAnimating || outcomeSubmittedRef.current) return;
-    outcomeSubmittedRef.current = true;
+    if (!match?.winner || !selectedPreset || isAnimating) return;
+
     const won = match.winner === 'player';
-    if (won) soundFx.playVictory();
-    onFinishBattle({
-      mode: selectedPreset.mode,
-      opponentId: selectedPreset.id,
-      won,
-      turns: match.turnNumber,
-      rewardCoins: selectedPreset.rewardCoins,
-      rewardXp: selectedPreset.rewardXp,
-    }).then((res) => {
-      setOutcome({
+    const reason = getEffectiveEndReason(match);
+
+    if (!outcomeSubmittedRef.current) {
+      outcomeSubmittedRef.current = true;
+      if (won) soundFx.playVictory();
+      onFinishBattle({
+        mode: selectedPreset.mode,
+        opponentId: selectedPreset.id,
         won,
         turns: match.turnNumber,
-        rewardCoins: res.gainedCoins,
-        rewardXp: res.gainedXp,
-        isFirstClear: res.isFirstClear,
-        isTrainingReplay: res.isTrainingReplay,
-        unlockedCreatorSerial: res.unlockedCreatorSerial,
+        rewardCoins: selectedPreset.rewardCoins,
+        rewardXp: selectedPreset.rewardXp,
+      }).then((res) => {
+        setOutcome({
+          won,
+          reason,
+          turns: match.turnNumber,
+          rewardCoins: res.gainedCoins,
+          rewardXp: res.gainedXp,
+          isFirstClear: res.isFirstClear,
+          isTrainingReplay: res.isTrainingReplay,
+          unlockedCreatorSerial: res.unlockedCreatorSerial,
+        });
       });
-    });
-  }, [isAnimating, match?.turnNumber, match?.winner, onFinishBattle, selectedPreset]);
+    }
+
+    if (!endingSequenceStartedRef.current) {
+      endingSequenceStartedRef.current = true;
+      const prefersReducedMotion = detectPrefersReducedMotion();
+      if (reason === 'concede' || prefersReducedMotion) {
+        setEndingPhase('modal');
+        return;
+      }
+
+      setEndingPhase('cause');
+      clearEndBattleTimer();
+      endBattleTimerRef.current = window.setTimeout(() => {
+        endBattleTimerRef.current = null;
+        setEndingPhase('modal');
+      }, END_BATTLE_CAUSE_DURATION_MS);
+    }
+  }, [isAnimating, match, onFinishBattle, selectedPreset]);
+
+  // Clear pending end-of-battle timer on unmount or when match resets
+  useEffect(() => {
+    if (!match?.winner) {
+      clearEndBattleTimer();
+    }
+    return () => {
+      if (!match?.winner) {
+        clearEndBattleTimer();
+      }
+    };
+  }, [match?.winner]);
 
   // Step-by-step PvE AI loop (waits for coin toss and active animations)
   useEffect(() => {
@@ -1754,12 +1827,14 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
 
     setDeckValidationError(null);
     clearCoinTimers();
+    clearEndBattleTimer();
     resetAnimVisuals();
     lastEventIdRef.current = 0;
     outcomeSubmittedRef.current = false;
+    endingSequenceStartedRef.current = false;
+    setEndingPhase('idle');
     setSelectedPreset(preset);
     setOutcome(null);
-    setShareCopied(false);
     setSelectedHandUid(null);
     setSelectedAttackerUid(null);
     setPreviewCard(null);
@@ -1791,8 +1866,12 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
 
   const exitBattle = () => {
     clearCoinTimers();
+    clearEndBattleTimer();
     resetAnimVisuals();
     lastEventIdRef.current = 0;
+    outcomeSubmittedRef.current = false;
+    endingSequenceStartedRef.current = false;
+    setEndingPhase('idle');
     setCoinTossPhase('done');
     setSelectedPreset(null);
     setMatch(null);
@@ -2062,8 +2141,19 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
 
   // === ACTIVE 100dvh VERTICAL ARENA BATTLEFIELD ===
   const isCoinTossing = coinTossPhase !== 'done';
+  const endReason: ArenaEndReason | null = match.winner ? getEffectiveEndReason(match) : null;
+  const loserSide: 'player' | 'enemy' | null = match.winner
+    ? match.winner === 'player'
+      ? 'enemy'
+      : 'player'
+    : null;
+  const isCausePhase = endingPhase === 'cause' && Boolean(match.winner);
+  const isHpZeroCause = isCausePhase && endReason === 'hp_zero';
+  const isNoCardsCause = isCausePhase && endReason === 'no_cards';
+  const isInputBlocked = isCoinTossing || isAnimating || Boolean(match.winner) || endingPhase !== 'idle';
+
   const isPlayerTurn =
-    !isCoinTossing && !isAnimating && match.activeSide === 'player' && !match.winner;
+    !isInputBlocked && match.activeSide === 'player';
   const hasActionsLeft = isPlayerTurn && hasAvailableAction(match, 'player');
   const selectedAttacker =
     isPlayerTurn && selectedAttackerUid
@@ -2113,35 +2203,6 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     setSelectedHandUid(null);
     setSelectedAttackerUid(null);
     applyEndTurnWithAnim(match);
-  };
-
-  const handleShareWhatsApp = async () => {
-    if (!selectedPreset || !outcome) return;
-    const statusEmoji = outcome.won ? '🏆 VITÓRIA' : '💀 DERROTA';
-    const serialText = outcome.unlockedCreatorSerial
-      ? `\n🎖️ Desbloqueei a Carta Promo Mítica "Renan Sousa — Criador do AmigoDex" (#${String(
-          outcome.unlockedCreatorSerial
-        ).padStart(3, '0')})!`
-      : '';
-    const rewardText =
-      outcome.rewardCoins > 0
-        ? `🪙 Recompensa (1ª Vitória): +${outcome.rewardCoins} moedas`
-        : outcome.won
-        ? '🛡️ Modo Treino (Recompensa já resgatada)'
-        : '⚔️ Sem recompensas na derrota';
-    const msg = `${statusEmoji} no AmigoDex — Arena!\n⚔️ Oponente: ${selectedPreset.name}\n⏱️ Turnos: ${outcome.turns}\n${rewardText}${serialText}`;
-
-    try {
-      await navigator.clipboard.writeText(msg);
-      setShareCopied(true);
-      setTimeout(() => setShareCopied(false), 3000);
-    } catch {
-      // ignore
-    }
-
-    if (typeof navigator !== 'undefined' && navigator.share) {
-      navigator.share({ title: 'AmigoDex — Arena', text: msg }).catch(() => {});
-    }
   };
 
   const latestHeroEvent = (side: 'player' | 'enemy') =>
@@ -2278,6 +2339,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
               <DeckCountBadge
                 count={match.enemy.deck.length}
                 testId="enemy-deck-counter"
+                isHighlighted={isNoCardsCause && loserSide === 'enemy'}
               />
             </div>
           </div>
@@ -2315,6 +2377,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
               hp={match.enemy.heroHp}
               maxHp={match.enemy.maxHeroHp}
               isTargetable={validTargets.canHitHero}
+              isDefeated={isHpZeroCause && loserSide === 'enemy'}
               onClick={
                 validTargets.canHitHero
                   ? () => handleExecutePlayerAttack({ type: 'hero' })
@@ -2353,7 +2416,9 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           }
         }}
         className={`flex-1 min-h-0 my-0.5 rounded-xl flex items-center justify-center py-1 transition-all relative z-10 ${
-          validTargets.canHitHero
+          isNoCardsCause && loserSide === 'enemy'
+            ? 'bg-rose-950/25 border-2 border-rose-400/80 arena-no-cards-pulse'
+            : validTargets.canHitHero
             ? 'bg-amber-500/10 border border-[#F6E2A5]/90 cursor-pointer arena-direct-target-gold-pulse'
             : 'arena-field-frame'
         }`}
@@ -2706,7 +2771,9 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           }
         }}
         className={`flex-1 min-h-0 my-0.5 rounded-xl flex flex-col items-center justify-center py-1 transition-all relative z-10 ${
-          canPlaySelectedHandCard
+          isNoCardsCause && loserSide === 'player'
+            ? 'bg-rose-950/25 border-2 border-rose-400/80 arena-no-cards-pulse'
+            : canPlaySelectedHandCard
             ? 'bg-sky-500/12 border border-sky-400/80 shadow-[inset_0_0_24px_rgba(56,189,248,0.18)] cursor-pointer'
             : 'arena-field-frame'
         }`}
@@ -3013,6 +3080,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                 <HeroHpGem
                   hp={match.player.heroHp}
                   maxHp={match.player.maxHeroHp}
+                  isDefeated={isHpZeroCause && loserSide === 'player'}
                   testId="player-hero-hp"
                   label="Seu Herói"
                 />
@@ -3052,7 +3120,10 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
 
           {/* Micro-placa chanfrada de Deck do jogador (direita) */}
           <div className="relative z-10 shrink-0 mt-[8px]">
-            <DeckCountBadge count={match.player.deck.length} />
+            <DeckCountBadge
+              count={match.player.deck.length}
+              isHighlighted={isNoCardsCause && loserSide === 'player'}
+            />
           </div>
         </div>
 
@@ -3513,28 +3584,90 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Victory / Defeat Outcome Modal */}
-      {outcome && (
+      {/* Tempo 1 — Banner da Causa (SEM CARTAS DISPONÍVEIS) sobre a mesa */}
+      <AnimatePresence>
+        {isNoCardsCause && (
+          <motion.div
+            key="end-cause-no-cards"
+            data-testid="end-cause-no-cards-pill"
+            initial={{ opacity: 0, scale: 0.9, y: -6 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.94 }}
+            transition={{ duration: 0.2, ease: 'easeOut' }}
+            className="pointer-events-none fixed inset-x-0 top-1/2 -translate-y-1/2 z-40 flex justify-center px-4"
+          >
+            <ArenaChamferPlate
+              shape="md"
+              tone="rose"
+              surface="rose"
+              shadow
+              innerClassName="px-4 py-2 flex items-center gap-2"
+            >
+              <Layers className="w-4 h-4 text-rose-200 shrink-0" aria-hidden="true" />
+              <span className="font-display text-xs sm:text-sm font-extrabold uppercase tracking-[0.12em] text-rose-100 whitespace-nowrap">
+                Sem cartas disponíveis
+              </span>
+            </ArenaChamferPlate>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Bloqueio de input durante Tempo 1 (mantém a mesa visível) */}
+      {isCausePhase && (
+        <div
+          aria-hidden="true"
+          data-testid="end-cause-input-blocker"
+          className="fixed inset-0 z-30 bg-black/15"
+        />
+      )}
+
+      {/* Tempo 2 — Modal Final (Vitória / Derrota) */}
+      {endingPhase === 'modal' && outcome && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Resultado da Batalha"
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          data-testid="end-battle-modal"
+          className="fixed inset-0 z-50 bg-[#040712]/80 backdrop-blur-sm flex items-center justify-center p-4"
         >
-          <div className="w-full max-w-sm rounded-2xl bg-[#0D1226] border-2 border-[#C89B3C]/80 p-5 space-y-4 text-center">
-            <div className="w-12 h-12 mx-auto rounded-xl bg-[#161E3D] border border-[#C89B3C] flex items-center justify-center">
+          <ArenaChamferPlate
+            shape="md"
+            tone={outcome.won ? 'gold' : 'rose'}
+            surface="deep"
+            shadow
+            className="w-full max-w-[340px] max-h-[calc(100dvh-2rem)]"
+            innerClassName="p-5 space-y-4 text-center overflow-y-auto max-h-[calc(100dvh-2rem-3px)]"
+          >
+            <div
+              className={`w-12 h-12 mx-auto rounded-xl border flex items-center justify-center ${
+                outcome.won
+                  ? 'bg-[#1C180A] border-[#F6E2A5] text-[#F6E2A5] shadow-[0_0_18px_rgba(246,226,165,0.28)]'
+                  : 'bg-[#2B0E18] border-rose-400/90 text-rose-300 shadow-[0_0_18px_rgba(244,63,94,0.28)]'
+              }`}
+            >
               {outcome.won ? (
-                <Trophy className="w-6 h-6 text-[#F6E2A5]" />
+                <Trophy className="w-6 h-6" aria-hidden="true" />
               ) : (
-                <Skull className="w-6 h-6 text-rose-400" />
+                <Skull className="w-6 h-6" aria-hidden="true" />
               )}
             </div>
 
-            <div>
-              <h2 className="font-display text-xl font-bold text-[#F6E2A5]">
-                {outcome.won ? 'Vitória na Arena!' : 'Derrota na Arena'}
+            <div className="space-y-1">
+              <h2
+                data-testid="end-battle-title"
+                className={`font-display text-2xl font-extrabold tracking-wide ${
+                  outcome.won ? 'text-[#F6E2A5]' : 'text-rose-200'
+                }`}
+              >
+                {outcome.won ? 'VITÓRIA!' : 'DERROTA'}
               </h2>
-              <p className="text-xs text-slate-300 mt-1">
+              <p
+                data-testid="end-battle-reason"
+                className="text-sm font-semibold text-slate-100 leading-snug"
+              >
+                {getEndReasonSubtitle(outcome.reason, outcome.won)}
+              </p>
+              <p className="text-[11px] text-slate-400 font-mono-num">
                 {selectedPreset.name} · {outcome.turns} turnos
               </p>
             </div>
@@ -3542,7 +3675,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
             {outcome.unlockedCreatorSerial && (
               <div className="rounded-lg bg-[#1D1508] border border-[#F6E2A5] p-3 text-left space-y-1">
                 <p className="text-xs font-bold text-[#F6E2A5] flex items-center gap-1.5">
-                  <Award className="w-4 h-4" />
+                  <Award className="w-4 h-4 shrink-0" />
                   EDIÇÃO DO CRIADOR • T1 DESBLOQUEADA!
                 </p>
                 <p className="text-xs text-slate-200">
@@ -3553,50 +3686,46 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
             )}
 
             {outcome.won && outcome.isTrainingReplay && (
-              <div className="rounded-lg bg-emerald-950/50 border border-emerald-500/45 p-2.5 text-xs text-emerald-200 flex items-center justify-center gap-2 font-semibold">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <div className="rounded-lg bg-emerald-950/50 border border-emerald-500/45 p-2 text-[11px] text-emerald-200 flex items-center justify-center gap-1.5 font-semibold">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 <span>Recompensa já resgatada — Modo Treino</span>
               </div>
             )}
 
             <div className="grid grid-cols-2 gap-2.5 font-mono-num">
-              <div className="rounded-lg bg-[#080B18] border border-slate-800 p-2.5">
+              <div className="rounded-lg bg-[#070B18] border border-slate-700/80 p-2">
                 <p className="text-[10px] text-slate-400">Moedas</p>
-                <p className="text-base font-bold text-[#E5C16C]">+{outcome.rewardCoins}</p>
+                <p className="text-sm font-bold text-[#E5C16C]">+{outcome.rewardCoins}</p>
               </div>
-              <div className="rounded-lg bg-[#080B18] border border-slate-800 p-2.5">
+              <div className="rounded-lg bg-[#070B18] border border-slate-700/80 p-2">
                 <p className="text-[10px] text-slate-400">XP</p>
-                <p className="text-base font-bold text-sky-300">+{outcome.rewardXp}</p>
+                <p className="text-sm font-bold text-sky-300">+{outcome.rewardXp}</p>
               </div>
             </div>
 
-            <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
               <button
                 type="button"
-                onClick={handleShareWhatsApp}
-                className="w-full min-h-[42px] rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                data-testid="end-battle-replay-btn"
+                onClick={() => startBattle(selectedPreset)}
+                className={`min-h-[44px] rounded-lg font-bold text-xs px-3 cursor-pointer transition-colors ${
+                  outcome.won
+                    ? 'bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913]'
+                    : 'bg-rose-600 hover:bg-rose-500 text-white'
+                }`}
               >
-                {shareCopied ? <Check className="w-4 h-4" /> : <Share2 className="w-4 h-4" />}
-                <span>{shareCopied ? 'Resumo Copiado!' : 'Compartilhar no Zap'}</span>
+                Jogar novamente
               </button>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => startBattle(selectedPreset)}
-                  className="min-h-[40px] rounded-lg bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913] font-bold text-xs cursor-pointer"
-                >
-                  Jogar Novamente
-                </button>
-                <button
-                  type="button"
-                  onClick={exitBattle}
-                  className="min-h-[40px] rounded-lg bg-[#161D3A] hover:bg-[#222D56] text-slate-200 font-semibold text-xs border border-slate-700 cursor-pointer"
-                >
-                  Voltar
-                </button>
-              </div>
+              <button
+                type="button"
+                data-testid="end-battle-ok-btn"
+                onClick={exitBattle}
+                className="min-h-[44px] rounded-lg bg-[#161E3D] hover:bg-[#222E5A] text-slate-100 font-semibold text-xs px-3 border border-slate-600/80 cursor-pointer transition-colors"
+              >
+                OK
+              </button>
             </div>
-          </div>
+          </ArenaChamferPlate>
         </div>
       )}
     </section>
