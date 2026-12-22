@@ -284,6 +284,14 @@ export function saveLocalState(state: PersistedAppState): void {
   }
 }
 
+export function clearLocalState(): void {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 export function mergeCatalog(customCards: CardDefinition[]): CardDefinition[] {
   const byId = new Map<string, CardDefinition>();
   for (const c of INITIAL_CARDS) {
@@ -340,7 +348,7 @@ export function chooseStarterCard(
   };
 
   saveLocalState(nextState);
-  syncUserCardToSupabase(nextCardState).catch(() => {});
+  syncStarterChoiceToSupabase(nextCardState).catch((err) => console.warn('[Supabase Sync]', err));
   return { nextState };
 }
 
@@ -425,7 +433,7 @@ export function applyPackOpening(
 
   saveLocalState(nextState);
   if (!isDevInfinite) {
-    syncPackToSupabase(nextState, source, pulls).catch(() => {});
+    syncPackToSupabase(nextState, source, pulls).catch((err) => console.warn('[Supabase Sync]', err));
   }
   return { nextState, pulls };
 }
@@ -461,7 +469,9 @@ export function applyEvolution(
   };
   saveLocalState(nextState);
   if (!isDevFree) {
-    syncUserCardToSupabase(nextState.inventory[cardId]).catch(() => {});
+    syncUserCardToSupabase(nextState.inventory[cardId]).catch((err) =>
+      console.warn('[Supabase Sync]', err)
+    );
   }
   return { nextState, newStage: nextStage };
 }
@@ -665,7 +675,7 @@ export async function applyBattleOutcome(
   };
 
   saveLocalState(nextState);
-  syncBattleToSupabase(nextState, params).catch(() => {});
+  syncBattleToSupabase(nextState, params).catch((err) => console.warn('[Supabase Sync]', err));
   return {
     nextState,
     unlockedCreatorSerial,
@@ -699,7 +709,10 @@ export function updateActiveDeck(state: PersistedAppState, cardIds: string[]): P
     savedDecks: nextSaved,
   };
   saveLocalState(nextState);
-  syncDeckToSupabase(validIds).catch(() => {});
+  const updatedDeck = nextSaved.find((d) => d.id === activeId);
+  if (updatedDeck) {
+    syncDeckToSupabase(updatedDeck, true).catch((err) => console.warn('[Supabase Sync]', err));
+  }
   return nextState;
 }
 
@@ -773,7 +786,9 @@ export function saveDeck(
     activeDeckIds: activeDeck.cardIds,
   };
   saveLocalState(nextState);
-  syncDeckToSupabase(activeDeck.cardIds).catch(() => {});
+  syncDeckToSupabase(savedDeck, savedDeck.id === activeDeck.id).catch((err) =>
+    console.warn('[Supabase Sync]', err)
+  );
   return { nextState, savedDeck };
 }
 
@@ -786,7 +801,7 @@ export function selectActiveDeck(state: PersistedAppState, deckId: string): Pers
     activeDeckIds: found.cardIds,
   };
   saveLocalState(nextState);
-  syncDeckToSupabase(found.cardIds).catch(() => {});
+  syncActiveDeckSelectionToSupabase(found).catch((err) => console.warn('[Supabase Sync]', err));
   return nextState;
 }
 
@@ -807,7 +822,9 @@ export function deleteSavedDeck(state: PersistedAppState, deckId: string): Persi
     activeDeckIds: nextActive.cardIds,
   };
   saveLocalState(nextState);
-  syncDeckToSupabase(nextActive.cardIds).catch(() => {});
+  syncDeleteDeckToSupabase(deckId, nextActive).catch((err) =>
+    console.warn('[Supabase Sync]', err)
+  );
   return nextState;
 }
 
@@ -818,8 +835,211 @@ export function saveAdminCard(state: PersistedAppState, card: CardDefinition): P
     customCards: [...filtered, card],
   };
   saveLocalState(nextState);
-  syncAdminCardToSupabase(card).catch(() => {});
+  syncAdminCardToSupabase(card).catch((err) => console.warn('[Supabase Sync]', err));
   return nextState;
+}
+
+export interface RemoteProfileRow {
+  id: string;
+  display_name: string;
+  avatar_url?: string | null;
+  level: number;
+  xp: number;
+  coins: number;
+  wins_pve: number;
+  wins_pvp: number;
+  creator_challenge_cleared: boolean;
+  is_admin: boolean;
+  has_chosen_starter?: boolean | null;
+  last_daily_pack_date?: string | null;
+  last_weekly_coin_pack_at?: string | null;
+  packs_opened_count?: number | null;
+  packs_since_rare?: number | null;
+  cleared_pve_ids?: string[] | null;
+}
+
+export interface RemoteUserCardRow {
+  card_id: string;
+  copies: number;
+  stage: number;
+  serial_number?: number | null;
+  unlocked_at: string;
+}
+
+export interface RemoteDeckRow {
+  id?: string;
+  client_deck_id?: string | null;
+  name?: string | null;
+  card_ids?: string[] | null;
+  accessory_card_id?: string | null;
+  is_active?: boolean | null;
+  updated_at?: string | null;
+}
+
+export interface RemoteCardRow {
+  id: string;
+  season_id: string;
+  character_slug: string;
+  name: string;
+  subtitle?: string | null;
+  rarity: CardDefinition['rarity'];
+  card_kind?: CardDefinition['cardKind'] | null;
+  is_promo: boolean;
+  pity_only?: boolean | null;
+  is_tier1_base?: boolean | null;
+  primary_type: string;
+  base_hp: number;
+  base_atk: number;
+  base_def: number;
+  base_spd: number;
+  cost?: number | null;
+  passive_tier?: CardDefinition['passiveTier'] | null;
+  has_taunt?: boolean | null;
+  has_shield?: boolean | null;
+  has_charge?: boolean | null;
+  passive_name: string;
+  passive_desc: string;
+  moves?: CardDefinition['moves'] | null;
+  image_url?: string | null;
+}
+
+/**
+ * Pure builder that treats Supabase rows as the single source of truth.
+ * Never merges local fallback inventory or savedDecks into the authenticated account.
+ */
+export function buildHydratedStateFromRemote(params: {
+  userId: string;
+  displayNameFallback: string;
+  profileRow: RemoteProfileRow | null;
+  userCardsRows: RemoteUserCardRow[] | null;
+  deckRows: RemoteDeckRow[] | null;
+  remoteCards: RemoteCardRow[] | null;
+  wonBattleOpponentIds?: string[];
+  devFlags?: DevFlags;
+}): PersistedAppState {
+  const {
+    userId,
+    displayNameFallback,
+    profileRow,
+    userCardsRows,
+    deckRows,
+    remoteCards,
+    wonBattleOpponentIds = [],
+    devFlags,
+  } = params;
+
+  const inventory: Record<string, UserCardState> = {};
+  for (const row of userCardsRows ?? []) {
+    inventory[row.card_id] = {
+      cardId: row.card_id,
+      copies: row.copies,
+      stage: row.stage as EvolutionStage,
+      serialNumber: row.serial_number ?? undefined,
+      unlockedAt: row.unlocked_at,
+    };
+  }
+
+  const profileCleared = Array.isArray(profileRow?.cleared_pve_ids)
+    ? profileRow.cleared_pve_ids.filter(Boolean)
+    : [];
+  const remoteCleared = Array.from(
+    new Set([...profileCleared, ...wonBattleOpponentIds.filter(Boolean)])
+  );
+
+  const customCards: CardDefinition[] = (remoteCards ?? []).map((r) => ({
+    id: r.id,
+    seasonId: r.season_id,
+    characterSlug: r.character_slug,
+    name: r.name,
+    subtitle: r.subtitle ?? '',
+    rarity: r.rarity,
+    cardKind: r.card_kind === 'acessorio' ? 'acessorio' : 'miniao',
+    isPromo: Boolean(r.is_promo),
+    pityOnly: Boolean(r.pity_only),
+    isTier1Base: Boolean(r.is_tier1_base),
+    primaryType: isValidElementType(r.primary_type) ? r.primary_type : 'fisico',
+    baseHp: r.base_hp,
+    baseAtk: r.base_atk,
+    baseDef: r.base_def,
+    baseSpd: r.base_spd,
+    cost:
+      typeof r.cost === 'number' && r.cost >= 1 && r.cost <= 6
+        ? r.cost
+        : calculateCardCost(
+            toCompactAttack(r.base_atk),
+            toCompactHealth(r.base_hp),
+            r.rarity === 'mitica' || r.rarity === 'epica' ? 'strong' : 'light'
+          ),
+    passiveTier: r.passive_tier ?? 'none',
+    hasTaunt: r.has_taunt != null ? Boolean(r.has_taunt) : r.primary_type === 'tanque',
+    hasShield: Boolean(r.has_shield),
+    hasCharge: Boolean(r.has_charge),
+    passiveName: r.passive_name,
+    passiveDesc: r.passive_desc,
+    moves: Array.isArray(r.moves) ? r.moves : [],
+    imageUrl: r.image_url ?? '',
+    artStyleKey: r.character_slug,
+    lore: r.subtitle ?? 'Carta sincronizada do catálogo Supabase.',
+  }));
+
+  const nowIso = new Date().toISOString();
+  const savedDecks: SavedDeck[] = (deckRows ?? []).slice(0, MAX_SAVED_DECKS).map((d, idx) => ({
+    id:
+      (typeof d.client_deck_id === 'string' && d.client_deck_id.trim()) ||
+      (typeof d.id === 'string' && d.id.trim()) ||
+      `deck_${idx + 1}`,
+    name:
+      typeof d.name === 'string' && d.name.trim()
+        ? d.name.trim().slice(0, 28)
+        : `Deck ${idx + 1}`,
+    cardIds: Array.isArray(d.card_ids) ? d.card_ids : [],
+    accessoryCardId: d.accessory_card_id ?? null,
+    updatedAt: typeof d.updated_at === 'string' ? d.updated_at : nowIso,
+  }));
+
+  const activeRemoteRow = (deckRows ?? []).find((d) => Boolean(d.is_active));
+  const activeRemoteId = activeRemoteRow
+    ? (activeRemoteRow.client_deck_id || activeRemoteRow.id || '').trim()
+    : '';
+  const activeDeck =
+    savedDecks.find((d) => d.id === activeRemoteId) ?? savedDecks[0] ?? null;
+
+  const hasCards = Object.keys(inventory).length > 0;
+  const resolvedHasChosenStarter =
+    typeof profileRow?.has_chosen_starter === 'boolean'
+      ? profileRow.has_chosen_starter
+      : hasCards;
+
+  const nextState: PersistedAppState = {
+    profile: {
+      id: profileRow?.id ?? userId,
+      displayName: profileRow?.display_name ?? displayNameFallback,
+      avatarUrl: profileRow?.avatar_url ?? undefined,
+      level: profileRow?.level ?? 1,
+      xp: profileRow?.xp ?? 0,
+      coins: profileRow?.coins ?? 100,
+      winsPve: profileRow?.wins_pve ?? 0,
+      winsPvp: profileRow?.wins_pvp ?? 0,
+      creatorChallengeCleared: Boolean(profileRow?.creator_challenge_cleared),
+      isAdmin: Boolean(profileRow?.is_admin),
+      hasChosenStarter: resolvedHasChosenStarter,
+      lastDailyPackDate: profileRow?.last_daily_pack_date ?? null,
+      lastWeeklyCoinPackAt: profileRow?.last_weekly_coin_pack_at ?? null,
+      packsOpenedCount: profileRow?.packs_opened_count ?? 0,
+      packsSinceRare: profileRow?.packs_since_rare ?? 0,
+      clearedPveIds: remoteCleared,
+    },
+    inventory,
+    savedDecks,
+    activeDeckId: activeDeck?.id ?? '',
+    activeDeckIds: activeDeck?.cardIds ?? [],
+    customCards,
+    localCreatorSerialCounter: 1,
+    lastPackPulls: [],
+    devFlags: { ...DEFAULT_DEV_FLAGS, ...(devFlags ?? {}) },
+  };
+
+  return migrateRemovedVariants(nextState);
 }
 
 export async function hydrateFromSupabaseIfSignedIn(
@@ -838,114 +1058,59 @@ export async function hydrateFromSupabaseIfSignedIn(
     const [
       { data: profileRow },
       { data: userCardsRows },
-      { data: deckRow },
+      { data: deckRows },
       { data: remoteCards },
       { data: wonBattlesRows },
-      { data: weeklyPackRows },
     ] = await Promise.all([
       supabase.from('profiles').select('*').eq('id', user.id).maybeSingle(),
       supabase.from('user_cards').select('*').eq('user_id', user.id),
-      supabase.from('decks').select('*').eq('user_id', user.id).eq('is_active', true).maybeSingle(),
-      supabase.from('cards').select('*').eq('season_id', SEASON_1_ID),
-      supabase.from('battles').select('opponent_id').eq('player_id', user.id).eq('won', true),
       supabase
-        .from('pack_openings')
-        .select('created_at')
+        .from('decks')
+        .select('*')
         .eq('user_id', user.id)
-        .eq('source', 'pve_reward')
-        .order('created_at', { ascending: false })
-        .limit(1),
+        .order('updated_at', { ascending: true }),
+      supabase.from('cards').select('*').eq('season_id', SEASON_1_ID),
+      supabase
+        .from('battles')
+        .select('opponent_id, mode')
+        .eq('player_id', user.id)
+        .eq('won', true)
+        .neq('mode', 'pvp'),
     ]);
 
-    const inventory: Record<string, UserCardState> = { ...fallbackState.inventory };
-    if (userCardsRows && userCardsRows.length > 0) {
-      for (const row of userCardsRows) {
-        inventory[row.card_id] = {
-          cardId: row.card_id,
-          copies: row.copies,
-          stage: row.stage as EvolutionStage,
-          serialNumber: row.serial_number ?? undefined,
-          unlockedAt: row.unlocked_at,
-        };
-      }
-    }
+    const wonBattleOpponentIds = (wonBattlesRows ?? [])
+      .map((b) => b.opponent_id)
+      .filter(Boolean) as string[];
 
-    const remoteCleared = Array.from(
-      new Set([
-        ...(fallbackState.profile.clearedPveIds ?? []),
-        ...((wonBattlesRows ?? []).map((b) => b.opponent_id).filter(Boolean) as string[]),
-      ])
-    );
+    const hydrated = buildHydratedStateFromRemote({
+      userId: user.id,
+      displayNameFallback:
+        (user.user_metadata?.full_name as string | undefined) ||
+        user.email?.split('@')[0] ||
+        'Desafiante',
+      profileRow: (profileRow as RemoteProfileRow | null) ?? null,
+      userCardsRows: (userCardsRows as RemoteUserCardRow[] | null) ?? [],
+      deckRows: (deckRows as RemoteDeckRow[] | null) ?? [],
+      remoteCards: (remoteCards as RemoteCardRow[] | null) ?? [],
+      wonBattleOpponentIds,
+      devFlags: fallbackState.devFlags,
+    });
 
-    const lastWeeklyFromDb = weeklyPackRows?.[0]?.created_at ?? null;
-
-    const customCards: CardDefinition[] = (remoteCards ?? []).map((r) => ({
-      id: r.id,
-      seasonId: r.season_id,
-      characterSlug: r.character_slug,
-      name: r.name,
-      subtitle: r.subtitle ?? '',
-      rarity: r.rarity,
-      isPromo: r.is_promo,
-      isTier1Base: false,
-      primaryType: isValidElementType(r.primary_type) ? r.primary_type : 'fisico',
-      baseHp: r.base_hp,
-      baseAtk: r.base_atk,
-      baseDef: r.base_def,
-      baseSpd: r.base_spd,
-      cost: calculateCardCost(
-        toCompactAttack(r.base_atk),
-        toCompactHealth(r.base_hp),
-        r.rarity === 'mitica' || r.rarity === 'epica' ? 'strong' : 'light'
-      ),
-      hasTaunt: r.primary_type === 'tanque',
-      passiveName: r.passive_name,
-      passiveDesc: r.passive_desc,
-      moves: Array.isArray(r.moves) ? r.moves : [],
-      imageUrl: r.image_url,
-      artStyleKey: r.character_slug,
-      lore: r.subtitle ?? 'Carta sincronizada do catálogo Supabase.',
-    }));
-
-    const nextState: PersistedAppState = {
-      ...fallbackState,
-      inventory,
-      customCards: customCards.length > 0 ? customCards : fallbackState.customCards,
-      activeDeckIds:
-        deckRow?.card_ids && deckRow.card_ids.length > 0
-          ? deckRow.card_ids
-          : fallbackState.activeDeckIds,
-      profile: profileRow
-        ? {
-            ...fallbackState.profile,
-            id: profileRow.id,
-            displayName: profileRow.display_name,
-            avatarUrl: profileRow.avatar_url ?? undefined,
-            level: profileRow.level,
-            xp: profileRow.xp,
-            coins: profileRow.coins,
-            winsPve: profileRow.wins_pve,
-            winsPvp: profileRow.wins_pvp,
-            creatorChallengeCleared: profileRow.creator_challenge_cleared,
-            isAdmin: profileRow.is_admin,
-            clearedPveIds: remoteCleared,
-            lastWeeklyCoinPackAt: lastWeeklyFromDb ?? fallbackState.profile.lastWeeklyCoinPackAt,
-            hasChosenStarter:
-              fallbackState.profile.hasChosenStarter || Object.keys(inventory).length > 0,
-          }
-        : {
-            ...fallbackState.profile,
-            clearedPveIds: remoteCleared,
-            lastWeeklyCoinPackAt: lastWeeklyFromDb ?? fallbackState.profile.lastWeeklyCoinPackAt,
-            hasChosenStarter:
-              fallbackState.profile.hasChosenStarter || Object.keys(inventory).length > 0,
-          },
-    };
-
-    return { state: migrateRemovedVariants(nextState), email: user.email };
-  } catch {
+    return { state: hydrated, email: user.email };
+  } catch (err) {
+    console.warn('[Supabase Sync]', err);
     return { state: fallbackState };
   }
+}
+
+async function syncStarterChoiceToSupabase(item: UserCardState) {
+  if (!isSupabaseConfigured || !supabase) return;
+  const { data } = await supabase.auth.getSession();
+  const uid = data.session?.user?.id;
+  if (!uid) return;
+
+  await supabase.from('profiles').update({ has_chosen_starter: true }).eq('id', uid);
+  await syncUserCardToSupabase(item);
 }
 
 async function syncPackToSupabase(
@@ -960,7 +1125,7 @@ async function syncPackToSupabase(
 
   await supabase.from('pack_openings').insert({
     user_id: uid,
-    source: source === 'daily' ? 'daily' : 'pve_reward',
+    source: source === 'daily' ? 'daily' : 'coins',
     card_ids: pulls.map((p) => p.card.id),
   });
 
@@ -970,6 +1135,10 @@ async function syncPackToSupabase(
       coins: state.profile.coins,
       xp: state.profile.xp,
       level: state.profile.level,
+      last_daily_pack_date: state.profile.lastDailyPackDate,
+      last_weekly_coin_pack_at: state.profile.lastWeeklyCoinPackAt,
+      packs_opened_count: state.profile.packsOpenedCount,
+      packs_since_rare: state.profile.packsSinceRare,
     })
     .eq('id', uid);
 
@@ -997,18 +1166,73 @@ async function syncUserCardToSupabase(item: UserCardState) {
   );
 }
 
-async function syncDeckToSupabase(cardIds: string[]) {
+async function syncDeckToSupabase(deck: SavedDeck, isActive: boolean) {
   if (!isSupabaseConfigured || !supabase) return;
   const { data } = await supabase.auth.getSession();
   const uid = data.session?.user?.id;
   if (!uid) return;
 
-  await supabase.from('decks').upsert({
-    user_id: uid,
-    name: 'Deck Principal',
-    card_ids: cardIds,
-    is_active: true,
-  });
+  if (isActive) {
+    await supabase
+      .from('decks')
+      .update({ is_active: false })
+      .eq('user_id', uid)
+      .neq('client_deck_id', deck.id);
+  }
+
+  await supabase.from('decks').upsert(
+    {
+      user_id: uid,
+      client_deck_id: deck.id,
+      name: deck.name,
+      card_ids: deck.cardIds,
+      accessory_card_id: deck.accessoryCardId ?? null,
+      is_active: isActive,
+      updated_at: deck.updatedAt,
+    },
+    { onConflict: 'user_id,client_deck_id' }
+  );
+}
+
+async function syncActiveDeckSelectionToSupabase(activeDeck: SavedDeck) {
+  if (!isSupabaseConfigured || !supabase) return;
+  const { data } = await supabase.auth.getSession();
+  const uid = data.session?.user?.id;
+  if (!uid) return;
+
+  await supabase
+    .from('decks')
+    .update({ is_active: false })
+    .eq('user_id', uid)
+    .neq('client_deck_id', activeDeck.id);
+
+  await supabase.from('decks').upsert(
+    {
+      user_id: uid,
+      client_deck_id: activeDeck.id,
+      name: activeDeck.name,
+      card_ids: activeDeck.cardIds,
+      accessory_card_id: activeDeck.accessoryCardId ?? null,
+      is_active: true,
+      updated_at: activeDeck.updatedAt,
+    },
+    { onConflict: 'user_id,client_deck_id' }
+  );
+}
+
+async function syncDeleteDeckToSupabase(deletedDeckId: string, nextActiveDeck: SavedDeck) {
+  if (!isSupabaseConfigured || !supabase) return;
+  const { data } = await supabase.auth.getSession();
+  const uid = data.session?.user?.id;
+  if (!uid) return;
+
+  await supabase
+    .from('decks')
+    .delete()
+    .eq('user_id', uid)
+    .eq('client_deck_id', deletedDeckId);
+
+  await syncActiveDeckSelectionToSupabase(nextActiveDeck);
 }
 
 async function syncBattleToSupabase(
@@ -1037,6 +1261,7 @@ async function syncBattleToSupabase(
       wins_pve: state.profile.winsPve,
       wins_pvp: state.profile.winsPvp,
       creator_challenge_cleared: state.profile.creatorChallengeCleared,
+      cleared_pve_ids: state.profile.clearedPveIds,
     })
     .eq('id', uid);
 }
@@ -1050,13 +1275,21 @@ async function syncAdminCardToSupabase(card: CardDefinition) {
     name: card.name,
     subtitle: card.subtitle,
     rarity: card.rarity,
+    card_kind: card.cardKind ?? 'miniao',
     is_promo: card.isPromo,
+    pity_only: Boolean(card.pityOnly),
+    is_tier1_base: Boolean(card.isTier1Base),
     primary_type: card.primaryType,
     secondary_type: null,
     base_hp: card.baseHp,
     base_atk: card.baseAtk,
     base_def: card.baseDef,
     base_spd: card.baseSpd,
+    cost: card.cost,
+    passive_tier: card.passiveTier ?? 'none',
+    has_taunt: Boolean(card.hasTaunt),
+    has_shield: Boolean(card.hasShield),
+    has_charge: Boolean(card.hasCharge),
     passive_name: card.passiveName,
     passive_desc: card.passiveDesc,
     moves: card.moves,

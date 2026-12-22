@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, Coins, PackageOpen, Settings, Swords, User, Volume2, VolumeX } from 'lucide-react';
 import { AmigoDexAlbum, type AlbumMode } from './components/AmigoDexAlbum';
 import { BattleArena } from './components/BattleArena';
@@ -18,6 +18,7 @@ import {
   applyPackOpening,
   canClaimDailyPack,
   chooseStarterCard,
+  clearLocalState,
   createStarterState,
   deleteSavedDeck,
   devAddCoins,
@@ -38,6 +39,7 @@ import {
   type PersistedAppState,
   type SavedDeck,
 } from './services/repository';
+import { supabase } from './services/supabase';
 
 type AppTab = 'packs' | 'album' | 'arena' | 'deck';
 
@@ -45,7 +47,13 @@ export default function App() {
   const [gamePhase, setGamePhase] = useState<'title' | 'playing'>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      if (params.get('autostart') === '1') return 'playing';
+      if (
+        params.get('autostart') === '1' ||
+        params.has('code') ||
+        window.location.hash.includes('access_token=')
+      ) {
+        return 'playing';
+      }
     }
     return 'title';
   });
@@ -59,6 +67,11 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [supabaseEmail, setSupabaseEmail] = useState<string | undefined>();
   const [now, setNow] = useState<Date>(() => new Date());
+  const stateRef = useRef(state);
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 1000);
@@ -74,13 +87,46 @@ export default function App() {
   }, [activeTab]);
 
   useEffect(() => {
-    hydrateFromSupabaseIfSignedIn(state).then((res) => {
-      if (res.email) {
-        setSupabaseEmail(res.email);
-        setState(res.state);
+    let active = true;
+
+    const hydrateSession = async () => {
+      const res = await hydrateFromSupabaseIfSignedIn(stateRef.current);
+      if (!active || !res.email) return;
+      setSupabaseEmail(res.email);
+      setState(res.state);
+      saveLocalState(res.state);
+    };
+
+    void hydrateSession();
+
+    if (!supabase) {
+      return () => {
+        active = false;
+      };
+    }
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') && session?.user) {
+        void hydrateSession();
+      } else if (event === 'SIGNED_OUT') {
+        clearLocalState();
+        const fresh = createStarterState();
+        setSupabaseEmail(undefined);
+        setState(fresh);
+        setActiveTab('packs');
+        setAlbumMode('collection');
+        setEditingDeckId(null);
+        setShowAdminPanel(false);
+        setInBattle(false);
       }
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
   useEffect(() => {

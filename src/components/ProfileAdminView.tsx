@@ -4,7 +4,9 @@ import {
   Coins,
   Database,
   Infinity as InfinityIcon,
+  Info,
   Layers,
+  Loader2,
   LogIn,
   LogOut,
   PackageOpen,
@@ -86,6 +88,7 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
   const [passiveDesc, setPassiveDesc] = useState('');
   const [adminSavedMsg, setAdminSavedMsg] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState<'signin' | 'signout' | null>(null);
   const [includeCreatorPromo, setIncludeCreatorPromo] = useState(false);
   const [devFeedback, setDevFeedback] = useState<string | null>(null);
 
@@ -94,6 +97,29 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
   const triggerDevFeedback = (msg: string) => {
     setDevFeedback(msg);
     setTimeout(() => setDevFeedback(null), 3000);
+  };
+
+  const handleGoogleSignIn = async () => {
+    setAuthError(null);
+    setAuthLoading('signin');
+    try {
+      await signInWithGoogle();
+    } catch {
+      setAuthError('Não foi possível iniciar o login com Google. Tente novamente em instantes.');
+      setAuthLoading(null);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setAuthError(null);
+    setAuthLoading('signout');
+    try {
+      await signOutSupabase();
+    } catch {
+      setAuthError('Não foi possível sair da conta agora. Tente novamente.');
+    } finally {
+      setAuthLoading(null);
+    }
   };
 
   const handleStatsChange = (nextAtk: number, nextHp: number, nextTier: PassiveTier) => {
@@ -302,38 +328,84 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
             </div>
 
             <div className="rounded-lg bg-[#080B18] border border-slate-800 p-3 space-y-2.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="flex items-center gap-1.5 font-semibold text-sky-300">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="flex items-center gap-1.5 font-semibold text-sky-300 shrink-0">
                   <Database className="w-3.5 h-3.5" />
-                  <span>{isSupabaseConfigured ? 'Supabase' : 'Local'}</span>
+                  <span>{isSupabaseConfigured ? 'Conta Google' : 'Local'}</span>
                 </span>
-                <span className="font-mono-num text-[11px] text-slate-400 truncate max-w-[160px]">
-                  {supabaseEmail ?? (isSupabaseConfigured ? 'Desconectado' : 'localStorage')}
+                <span className="font-mono-num text-[11px] text-slate-400">
+                  {supabaseEmail ? 'Sincronizado' : isSupabaseConfigured ? 'Desconectado' : 'localStorage'}
                 </span>
               </div>
 
-              {authError && <p className="text-xs text-rose-300">{authError}</p>}
+              {supabaseEmail && (
+                <div
+                  data-testid="authenticated-account-info"
+                  className="rounded-md bg-[#0E1630] border border-sky-500/25 px-2.5 py-2 space-y-0.5"
+                >
+                  <p className="text-xs font-semibold text-slate-100 truncate">
+                    {profile.displayName}
+                  </p>
+                  <p className="font-mono-num text-[11px] text-sky-200 break-all">
+                    {supabaseEmail}
+                  </p>
+                </div>
+              )}
+
+              {isSupabaseConfigured && !supabaseEmail && (
+                <p
+                  data-testid="local-progress-warning"
+                  className="rounded-md bg-amber-950/35 border border-amber-500/30 px-2.5 py-2 text-[11px] leading-snug text-amber-200 flex items-start gap-1.5"
+                >
+                  <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-300" />
+                  <span>Seu progresso atual está salvo apenas neste aparelho até entrar com Google.</span>
+                </p>
+              )}
+
+              {authError && (
+                <p role="alert" className="text-xs text-rose-300">
+                  {authError}
+                </p>
+              )}
 
               {isSupabaseConfigured && (
                 supabaseEmail ? (
                   <button
                     type="button"
-                    onClick={() => signOutSupabase()}
-                    className="w-full min-h-[40px] rounded-lg bg-[#161D3A] hover:bg-[#222D56] text-slate-200 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                    disabled={authLoading !== null}
+                    onClick={handleSignOut}
+                    className="w-full min-h-[40px] rounded-lg bg-[#161D3A] hover:bg-[#222D56] disabled:opacity-60 disabled:cursor-not-allowed text-slate-200 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
                   >
-                    <LogOut className="w-4 h-4" />
-                    <span>Sair</span>
+                    {authLoading === 'signout' ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Saindo...</span>
+                      </>
+                    ) : (
+                      <>
+                        <LogOut className="w-4 h-4" />
+                        <span>Sair</span>
+                      </>
+                    )}
                   </button>
                 ) : (
                   <button
                     type="button"
-                    onClick={() =>
-                      signInWithGoogle().catch((err) => setAuthError(String(err.message || err)))
-                    }
-                    className="w-full min-h-[40px] rounded-lg bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                    disabled={authLoading !== null}
+                    onClick={handleGoogleSignIn}
+                    className="w-full min-h-[40px] rounded-lg bg-[#C89B3C] hover:bg-[#DFB24D] disabled:opacity-70 disabled:cursor-not-allowed text-[#070913] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
                   >
-                    <LogIn className="w-4 h-4" />
-                    <span>Entrar com Google</span>
+                    {authLoading === 'signin' ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Conectando...</span>
+                      </>
+                    ) : (
+                      <>
+                        <LogIn className="w-4 h-4" />
+                        <span>Entrar com Google</span>
+                      </>
+                    )}
                   </button>
                 )
               )}

@@ -27,7 +27,7 @@ export async function signInWithGoogle() {
   const { error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
     options: {
-      redirectTo: window.location.origin,
+      redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
     },
   });
   if (error) throw error;

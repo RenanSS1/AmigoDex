@@ -19,6 +19,7 @@ import {
 import { generateBoosterPack, getPackEligiblePool } from './packs';
 import {
   applyPackOpening,
+  buildHydratedStateFromRemote,
   chooseStarterCard,
   createStarterState,
   deleteSavedDeck,
@@ -3014,4 +3015,180 @@ test('Arena endReason explicitly reports hp_zero, no_cards, and concede across m
   const afterEnemyConcede = concedeMatch(baseMatch, 'enemy');
   assert.equal(afterEnemyConcede.winner, 'player');
   assert.equal(afterEnemyConcede.endReason, 'concede');
+});
+
+test('PvP battles always grant 0 coins and 0 XP and do not touch clearedPveIds', () => {
+  const profile = makeTestProfile({ clearedPveIds: ['pve_lobby_lol'] });
+
+  const pvpWin = resolvePveBattleRewards(profile, {
+    mode: 'pvp',
+    opponentId: 'pvp_friend_123',
+    won: true,
+    rewardCoins: 100,
+    rewardXp: 75,
+  });
+  assert.equal(pvpWin.isFirstClear, false);
+  assert.equal(pvpWin.isTrainingReplay, false);
+  assert.equal(pvpWin.gainedCoins, 0);
+  assert.equal(pvpWin.gainedXp, 0);
+  assert.deepEqual(pvpWin.nextClearedPveIds, ['pve_lobby_lol']);
+
+  const pvpLoss = resolvePveBattleRewards(profile, {
+    mode: 'pvp',
+    opponentId: 'pvp_friend_123',
+    won: false,
+    rewardCoins: 100,
+    rewardXp: 75,
+  });
+  assert.equal(pvpLoss.isFirstClear, false);
+  assert.equal(pvpLoss.isTrainingReplay, false);
+  assert.equal(pvpLoss.gainedCoins, 0);
+  assert.equal(pvpLoss.gainedXp, 0);
+  assert.deepEqual(pvpLoss.nextClearedPveIds, ['pve_lobby_lol']);
+});
+
+test('buildHydratedStateFromRemote treats Supabase as single source of truth and hydrates all new fields', () => {
+  const hydrated = buildHydratedStateFromRemote({
+    userId: 'user-uuid-1',
+    displayNameFallback: 'Fallback',
+    profileRow: {
+      id: 'user-uuid-1',
+      display_name: 'Renan Real',
+      avatar_url: 'https://example.com/a.png',
+      level: 3,
+      xp: 320,
+      coins: 150,
+      wins_pve: 4,
+      wins_pvp: 2,
+      creator_challenge_cleared: false,
+      is_admin: false,
+      has_chosen_starter: true,
+      last_daily_pack_date: '2026-12-22',
+      last_weekly_coin_pack_at: '2026-12-20T12:00:00.000Z',
+      packs_opened_count: 5,
+      packs_since_rare: 2,
+      cleared_pve_ids: ['pve_lobby_lol'],
+    },
+    userCardsRows: [
+      {
+        card_id: 'pinto_t1',
+        copies: 2,
+        stage: 1,
+        serial_number: null,
+        unlocked_at: '2026-12-10T10:00:00.000Z',
+      },
+      {
+        card_id: AMIZADE_CARD_ID,
+        copies: 1,
+        stage: 1,
+        serial_number: null,
+        unlocked_at: '2026-12-12T10:00:00.000Z',
+      },
+    ],
+    deckRows: [
+      {
+        client_deck_id: 'deck_a',
+        name: 'Deck A',
+        card_ids: ['pinto_t1'],
+        accessory_card_id: null,
+        is_active: false,
+        updated_at: '2026-12-15T10:00:00.000Z',
+      },
+      {
+        client_deck_id: 'deck_b',
+        name: 'Deck B',
+        card_ids: ['pinto_t1', 'pinto_t1'],
+        accessory_card_id: AMIZADE_CARD_ID,
+        is_active: true,
+        updated_at: '2026-12-16T10:00:00.000Z',
+      },
+    ],
+    remoteCards: [
+      {
+        id: 'amizade_rara',
+        season_id: 't1-palheimmon',
+        character_slug: 'amizade',
+        name: 'Amizade',
+        subtitle: 'Em Nome da Amizade',
+        rarity: 'rara',
+        card_kind: 'acessorio',
+        is_promo: false,
+        pity_only: true,
+        is_tier1_base: false,
+        primary_type: 'suporte',
+        base_hp: 0,
+        base_atk: 0,
+        base_def: 0,
+        base_spd: 0,
+        cost: 2,
+        passive_tier: 'strong',
+        has_taunt: false,
+        has_shield: false,
+        has_charge: false,
+        passive_name: 'Em nome da AMIZAAAAAAAADE!',
+        passive_desc: 'Buff',
+        moves: [],
+        image_url: '/cards/amizade.webp',
+      },
+    ],
+    wonBattleOpponentIds: ['pve_farmadores'],
+  });
+
+  // Inventory only contains remote cards (no local DEV leakage)
+  assert.deepEqual(Object.keys(hydrated.inventory).sort(), [AMIZADE_CARD_ID, 'pinto_t1'].sort());
+
+  // Profile fields hydrated completely
+  assert.equal(hydrated.profile.id, 'user-uuid-1');
+  assert.equal(hydrated.profile.displayName, 'Renan Real');
+  assert.equal(hydrated.profile.hasChosenStarter, true);
+  assert.equal(hydrated.profile.lastDailyPackDate, '2026-12-22');
+  assert.equal(hydrated.profile.lastWeeklyCoinPackAt, '2026-12-20T12:00:00.000Z');
+  assert.equal(hydrated.profile.packsOpenedCount, 5);
+  assert.equal(hydrated.profile.packsSinceRare, 2);
+  assert.deepEqual(hydrated.profile.clearedPveIds.sort(), ['pve_farmadores', 'pve_lobby_lol'].sort());
+
+  // Multi-deck hydration preserves accessoryCardId and is_active selection
+  assert.equal(hydrated.savedDecks.length, 2);
+  assert.equal(hydrated.activeDeckId, 'deck_b');
+  assert.deepEqual(hydrated.activeDeckIds, ['pinto_t1', 'pinto_t1']);
+  assert.equal(hydrated.savedDecks[1].accessoryCardId, AMIZADE_CARD_ID);
+
+  // Remote cards preserve new columns
+  assert.equal(hydrated.customCards[0].cardKind, 'acessorio');
+  assert.equal(hydrated.customCards[0].cost, 2);
+  assert.equal(hydrated.customCards[0].pityOnly, true);
+  assert.equal(hydrated.customCards[0].passiveTier, 'strong');
+});
+
+test('buildHydratedStateFromRemote returns empty inventory and decks for fresh remote account', () => {
+  const hydrated = buildHydratedStateFromRemote({
+    userId: 'fresh-user',
+    displayNameFallback: 'Novo Jogador',
+    profileRow: {
+      id: 'fresh-user',
+      display_name: 'Novo Jogador',
+      level: 1,
+      xp: 0,
+      coins: 100,
+      wins_pve: 0,
+      wins_pvp: 0,
+      creator_challenge_cleared: false,
+      is_admin: false,
+      has_chosen_starter: false,
+      last_daily_pack_date: null,
+      last_weekly_coin_pack_at: null,
+      packs_opened_count: 0,
+      packs_since_rare: 0,
+      cleared_pve_ids: [],
+    },
+    userCardsRows: [],
+    deckRows: [],
+    remoteCards: [],
+  });
+
+  assert.equal(Object.keys(hydrated.inventory).length, 0);
+  assert.equal(hydrated.savedDecks.length, 0);
+  assert.equal(hydrated.activeDeckId, '');
+  assert.deepEqual(hydrated.activeDeckIds, []);
+  assert.equal(hydrated.profile.hasChosenStarter, false);
 });

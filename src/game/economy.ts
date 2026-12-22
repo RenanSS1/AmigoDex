@@ -69,9 +69,10 @@ export interface PveRewardResolution {
 }
 
 /**
- * Anti-farm rule:
+ * Anti-farm & PvP rules:
  * - PvE / Raid / Creator Challenge award coins and XP ONLY on the player's first victory (First Clear).
  * - Replaying an already-cleared PvE grants 0 coins and 0 XP (Modo Treino).
+ * - PvP always grants 0 coins and 0 XP (battle and victory tracking only).
  * - Defeats never award coins (prevents defeat-farming).
  */
 export function resolvePveBattleRewards(
@@ -85,6 +86,17 @@ export function resolvePveBattleRewards(
   }
 ): PveRewardResolution {
   const clearedIds = Array.isArray(profile.clearedPveIds) ? profile.clearedPveIds : [];
+
+  if (params.mode === 'pvp') {
+    return {
+      isFirstClear: false,
+      isTrainingReplay: false,
+      gainedCoins: 0,
+      gainedXp: 0,
+      nextClearedPveIds: clearedIds,
+    };
+  }
+
   const alreadyCleared = clearedIds.includes(params.opponentId);
 
   if (!params.won) {
@@ -97,7 +109,7 @@ export function resolvePveBattleRewards(
     };
   }
 
-  if (params.mode !== 'pvp' && alreadyCleared) {
+  if (alreadyCleared) {
     return {
       isFirstClear: false,
       isTrainingReplay: true,
@@ -107,14 +119,11 @@ export function resolvePveBattleRewards(
     };
   }
 
-  const nextClearedPveIds =
-    params.mode !== 'pvp' && !alreadyCleared ? [...clearedIds, params.opponentId] : clearedIds;
-
   return {
-    isFirstClear: params.mode !== 'pvp',
+    isFirstClear: true,
     isTrainingReplay: false,
     gainedCoins: params.rewardCoins,
     gainedXp: params.rewardXp,
-    nextClearedPveIds,
+    nextClearedPveIds: [...clearedIds, params.opponentId],
   };
 }
