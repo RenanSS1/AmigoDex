@@ -59,18 +59,13 @@ export function getEffectiveDevFlags(
   state: Pick<PersistedAppState, 'profile' | 'devFlags'>,
   isProd: boolean = isProdEnvironment()
 ): DevFlags {
-  const raw: DevFlags = {
+  if (!canUseDevCheats(state.profile, isProd)) {
+    return { ...DEFAULT_DEV_FLAGS };
+  }
+  return {
     ...DEFAULT_DEV_FLAGS,
     ...(state.devFlags ?? {}),
   };
-  if (!canUseDevCheats(state.profile, isProd)) {
-    return {
-      ...raw,
-      devInfinitePacks: false,
-      devFreeEvolution: false,
-    };
-  }
-  return raw;
 }
 
 export interface PersistedAppState {
@@ -217,7 +212,7 @@ export function createStarterState(): PersistedAppState {
       winsPve: 0,
       winsPvp: 0,
       creatorChallengeCleared: false,
-      isAdmin: true,
+      isAdmin: !isProdEnvironment(),
       lastDailyPackDate: null,
       lastWeeklyCoinPackAt: null,
       clearedPveIds: [],
@@ -487,6 +482,7 @@ export function updateDevFlags(
   state: PersistedAppState,
   patch: Partial<DevFlags>
 ): PersistedAppState {
+  if (!canUseDevCheats(state.profile)) return state;
   const nextState: PersistedAppState = {
     ...state,
     devFlags: {
@@ -503,6 +499,7 @@ export function devUnlockAllCards(
   state: PersistedAppState,
   options?: { includeCreatorPromo?: boolean }
 ): PersistedAppState {
+  if (!canUseDevCheats(state.profile)) return state;
   const catalog = mergeCatalog(state.customCards);
   const includeCreator = Boolean(options?.includeCreatorPromo);
   const nextInventory: Record<string, UserCardState> = { ...state.inventory };
@@ -542,6 +539,7 @@ export function devUnlockAllCards(
 }
 
 export function devMaxEvolutionAll(state: PersistedAppState): PersistedAppState {
+  if (!canUseDevCheats(state.profile)) return state;
   const catalog = mergeCatalog(state.customCards);
   const promoIds = new Set(catalog.filter((c) => c.isPromo).map((c) => c.id));
   const nextInventory: Record<string, UserCardState> = { ...state.inventory };
@@ -565,6 +563,7 @@ export function devMaxEvolutionAll(state: PersistedAppState): PersistedAppState 
 }
 
 export function devAddCoins(state: PersistedAppState, amount: number): PersistedAppState {
+  if (!canUseDevCheats(state.profile)) return state;
   const nextState: PersistedAppState = {
     ...state,
     profile: {
@@ -577,6 +576,7 @@ export function devAddCoins(state: PersistedAppState, amount: number): Persisted
 }
 
 export function devUnlockDailyPack(state: PersistedAppState): PersistedAppState {
+  if (!canUseDevCheats(state.profile)) return state;
   const nextState: PersistedAppState = {
     ...state,
     profile: {
@@ -590,6 +590,7 @@ export function devUnlockDailyPack(state: PersistedAppState): PersistedAppState 
 }
 
 export function devResetPveFirstClear(state: PersistedAppState): PersistedAppState {
+  if (!canUseDevCheats(state.profile)) return state;
   const nextState: PersistedAppState = {
     ...state,
     profile: {

@@ -1,53 +1,44 @@
 import React, { useState } from 'react';
 import {
-  Check,
+  AlertTriangle,
   Coins,
-  Database,
   Infinity as InfinityIcon,
   Info,
-  Layers,
   Loader2,
   LogIn,
   LogOut,
   PackageOpen,
-  Pencil,
-  Plus,
   RotateCcw,
-  Settings,
   ShieldCheck,
   Sparkles,
   Swords,
+  Trophy,
   Unlock,
   Wrench,
 } from 'lucide-react';
-import { OPPONENT_PRESETS, SEASON_1_ID } from '../game/cards';
-import {
-  PASSIVE_TIER_LABELS,
-  calculateCardCost,
-  type PassiveTier,
-} from '../game/cardCost';
-import { MAX_DECK_SIZE, MAX_SAVED_DECKS, isDeckBattleReady, type SavedDeck } from '../game/decks';
-import { ELEMENT_LIST, ELEMENT_META } from '../game/elements';
-import type {
-  CardDefinition,
-  ElementType,
-  PlayerProfile,
-  Rarity,
-} from '../game/types';
+import { OPPONENT_PRESETS } from '../game/cards';
+import type { SavedDeck } from '../game/decks';
+import type { PlayerProfile } from '../game/types';
 import { isSupabaseConfigured, signInWithGoogle, signOutSupabase } from '../services/supabase';
-import { DEFAULT_DEV_FLAGS, type DevFlags } from '../services/repository';
+import { canUseDevCheats, DEFAULT_DEV_FLAGS, type DevFlags } from '../services/repository';
+
+const XP_PER_LEVEL = 150;
+
+function getInitials(displayName: string): string {
+  const parts = displayName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'AD';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
 
 interface ProfileAdminViewProps {
   profile: PlayerProfile;
   savedDecks: SavedDeck[];
   activeDeckId: string;
   supabaseEmail?: string;
-  showAdmin: boolean;
   devFlags?: DevFlags;
-  onToggleAdmin: (open: boolean) => void;
   onSelectActiveDeck: (deckId: string) => void;
   onOpenMyDecks: (editDeckId?: string) => void;
-  onSaveAdminCard: (card: CardDefinition) => void;
   onUpdateDevFlags: (patch: Partial<DevFlags>) => void;
   onDevUnlockAllCards: (includeCreatorPromo: boolean) => void;
   onDevMaxEvolutionAll: () => void;
@@ -59,15 +50,8 @@ interface ProfileAdminViewProps {
 
 export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
   profile,
-  savedDecks,
-  activeDeckId,
   supabaseEmail,
-  showAdmin,
   devFlags = DEFAULT_DEV_FLAGS,
-  onToggleAdmin,
-  onSelectActiveDeck,
-  onOpenMyDecks,
-  onSaveAdminCard,
   onUpdateDevFlags,
   onDevUnlockAllCards,
   onDevMaxEvolutionAll,
@@ -76,23 +60,67 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
   onDevResetPveFirstClear,
   onResetLocal,
 }) => {
-  const [name, setName] = useState('');
-  const [subtitle, setSubtitle] = useState('');
-  const [rarity, setRarity] = useState<Rarity>('rara');
-  const [primaryType, setPrimaryType] = useState<ElementType>('fisico');
-  const [baseHp, setBaseHp] = useState(3);
-  const [baseAtk, setBaseAtk] = useState(2);
-  const [passiveTier, setPassiveTier] = useState<PassiveTier>('light');
-  const [cost, setCost] = useState(() => calculateCardCost(2, 3, 'light'));
-  const [passiveName, setPassiveName] = useState('');
-  const [passiveDesc, setPassiveDesc] = useState('');
-  const [adminSavedMsg, setAdminSavedMsg] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState<'signin' | 'signout' | null>(null);
   const [includeCreatorPromo, setIncludeCreatorPromo] = useState(false);
   const [devFeedback, setDevFeedback] = useState<string | null>(null);
+  const [avatarFailed, setAvatarFailed] = useState(false);
+  const [confirmingResetLocal, setConfirmingResetLocal] = useState(false);
 
-  const canShowDevPanel = Boolean(import.meta.env.DEV) || Boolean(devFlags.devModeEnabled);
+  const canShowDevPanel =
+    canUseDevCheats(profile) &&
+    (Boolean(import.meta.env.DEV) || Boolean(devFlags.devModeEnabled));
+
+  // Matches repository.ts formula: level = Math.floor(totalXp / 150) + 1
+  const levelBaseXp = Math.max(0, (profile.level - 1) * XP_PER_LEVEL);
+  const rawXpInLevel = profile.xp - levelBaseXp;
+  const xpInLevel =
+    rawXpInLevel >= 0 && rawXpInLevel <= XP_PER_LEVEL
+      ? rawXpInLevel
+      : Math.max(0, profile.xp % XP_PER_LEVEL);
+  const xpProgressPct = Math.max(0, Math.min(100, Math.round((xpInLevel / XP_PER_LEVEL) * 100)));
+
+  const showAvatarImage = Boolean(profile.avatarUrl) && !avatarFailed;
+  const initials = getInitials(profile.displayName);
+
+  const achievementBadges = [
+    {
+      id: 'coins',
+      label: 'Moedas',
+      value: profile.coins.toLocaleString('pt-BR'),
+      icon: Coins,
+      iconClass: 'text-[#F6E2A5]',
+      iconBgClass: 'bg-[#C89B3C]/15 border-[#C89B3C]/40',
+      valueClass: 'text-[#F6E2A5]',
+    },
+    {
+      id: 'wins-pvp',
+      label: 'Vitórias PvP',
+      value: profile.winsPvp.toLocaleString('pt-BR'),
+      icon: Trophy,
+      iconClass: 'text-sky-300',
+      iconBgClass: 'bg-sky-500/15 border-sky-400/35',
+      valueClass: 'text-sky-200',
+    },
+    {
+      id: 'packs',
+      label: 'Pacotes Abertos',
+      value: profile.packsOpenedCount.toLocaleString('pt-BR'),
+      icon: PackageOpen,
+      iconClass: 'text-amber-300',
+      iconBgClass: 'bg-amber-500/15 border-amber-400/35',
+      valueClass: 'text-amber-100',
+    },
+    {
+      id: 'pve',
+      label: 'Fases PvE',
+      value: `${profile.clearedPveIds.length}/${OPPONENT_PRESETS.length}`,
+      icon: Swords,
+      iconClass: 'text-emerald-300',
+      iconBgClass: 'bg-emerald-500/15 border-emerald-400/35',
+      valueClass: 'text-emerald-200',
+    },
+  ];
 
   const triggerDevFeedback = (msg: string) => {
     setDevFeedback(msg);
@@ -122,269 +150,265 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
     }
   };
 
-  const handleStatsChange = (nextAtk: number, nextHp: number, nextTier: PassiveTier) => {
-    const clampedAtk = Math.min(6, Math.max(1, nextAtk || 1));
-    const clampedHp = Math.min(7, Math.max(1, nextHp || 1));
-    setBaseAtk(clampedAtk);
-    setBaseHp(clampedHp);
-    setPassiveTier(nextTier);
-    setCost(calculateCardCost(clampedAtk, clampedHp, nextTier));
+  const handleConfirmResetLocal = () => {
+    setConfirmingResetLocal(false);
+    onResetLocal();
   };
 
-  const handleAdminCreate = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim() || !subtitle.trim()) return;
-    const slug = name
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '_');
+  const resetLocalSection = (
+    <div className="pt-3.5 border-t border-slate-800 space-y-3">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h3 className="text-xs font-bold uppercase tracking-wider text-rose-300">
+            Manutenção Local
+          </h3>
+          <p className="text-[11px] text-slate-400">
+            Reinicia os dados salvos neste navegador para o estado inicial.
+          </p>
+        </div>
 
-    const newCard: CardDefinition = {
-      id: `${slug}_${Date.now().toString().slice(-4)}`,
-      seasonId: SEASON_1_ID,
-      characterSlug: slug,
-      name: name.trim(),
-      subtitle: subtitle.trim(),
-      rarity,
-      isPromo: false,
-      isTier1Base: false,
-      primaryType,
-      baseHp: Math.min(7, Math.max(1, baseHp)),
-      baseAtk: Math.min(6, Math.max(1, baseAtk)),
-      baseDef: 76,
-      baseSpd: 78,
-      passiveTier,
-      cost: Math.min(6, Math.max(1, cost)),
-      hasTaunt: primaryType === 'tanque',
-      passiveName: passiveName.trim() || 'Vontade da Arena',
-      passiveDesc: passiveDesc.trim() || 'Habilidade customizada cadastrada via painel /admin.',
-      moves: [
-        {
-          id: `${slug}_m1`,
-          name: 'Golpe Padrão',
-          type: primaryType,
-          description: 'Ataque direto da carta.',
-        },
-        {
-          id: `${slug}_m2`,
-          name: 'Pulso Tático',
-          type: primaryType,
-          description: 'Ataque tático de pressão.',
-        },
-        {
-          id: `${slug}_m3`,
-          name: 'Golpe Supremo',
-          type: primaryType,
-          description: 'Finalizador da Temporada 1.',
-        },
-      ],
-      artStyleKey: 'renan_base',
-      lore: `Carta adicionada via Painel Admin (${subtitle.trim()}).`,
-    };
+        {!confirmingResetLocal && (
+          <button
+            type="button"
+            data-testid="reset-local-button"
+            onClick={() => setConfirmingResetLocal(true)}
+            className="min-h-[40px] px-4 rounded-lg bg-[#0B0F20] hover:bg-rose-950/50 border border-slate-700 hover:border-rose-500/60 text-slate-200 hover:text-rose-200 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Resetar local</span>
+          </button>
+        )}
+      </div>
 
-    onSaveAdminCard(newCard);
-    setName('');
-    setSubtitle('');
-    setPassiveName('');
-    setPassiveDesc('');
-    setAdminSavedMsg(`Carta "${newCard.name}" adicionada ao catálogo da Temporada 1!`);
-    setTimeout(() => setAdminSavedMsg(null), 4000);
-  };
+      {confirmingResetLocal && (
+        <div
+          role="alertdialog"
+          aria-label="Confirmar reset local"
+          className="rounded-lg bg-rose-950/45 border border-rose-500/50 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2 text-xs text-rose-100">
+            <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+            <span>
+              Tem certeza que deseja resetar o estado local? Essa ação limpa os dados salvos
+              neste aparelho.
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setConfirmingResetLocal(false)}
+              className="min-h-[36px] px-3 rounded-lg bg-[#0B0F20] hover:bg-[#161E3C] border border-slate-700 text-slate-200 text-xs font-semibold cursor-pointer transition-colors"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              data-testid="confirm-reset-local-button"
+              onClick={handleConfirmResetLocal}
+              className="min-h-[36px] px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer transition-colors"
+            >
+              Confirmar reset
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 
   return (
-    <section aria-label="Perfil e Conta" className="w-full max-w-5xl mx-auto space-y-5">
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Saved Decks Summary (Links to Album > Meus Decks Visual Builder) */}
-        <div className="lg:col-span-7 rounded-xl bg-[#10152B] border border-[#C89B3C]/40 p-4 sm:p-5 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h1 className="font-display text-lg sm:text-xl font-bold text-[#F6E2A5]">
-                Decks Salvos ({savedDecks.length}/{MAX_SAVED_DECKS})
-              </h1>
-              <p className="text-[11px] text-slate-400">
-                Gerencie e monte seus decks visuais em Álbum › Meus Decks
-              </p>
+    <section aria-label="Perfil e Conta" className="w-full max-w-2xl mx-auto space-y-5">
+      {/* Cartão / Crachá de Treinador AmigoDex (Opção A) */}
+      <div className="relative rounded-2xl p-[1.5px] bg-gradient-to-br from-[#F6E2A5] via-[#C89B3C] to-[#7A4E1D] shadow-[0_18px_42px_-16px_rgba(2,5,14,0.9)]">
+        <div className="relative overflow-hidden rounded-[15px] bg-gradient-to-b from-[#131D3D] via-[#0D142B] to-[#080C1C] p-5 sm:p-6 space-y-5">
+          {/* Detalhe de luz sutil no topo do crachá */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-24 -right-24 w-64 h-64 rounded-full bg-[#C89B3C]/10 blur-3xl"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -bottom-24 -left-24 w-56 h-56 rounded-full bg-[#38BDF8]/8 blur-3xl"
+          />
+
+          {/* Topo do crachá */}
+          <div className="relative flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="inline-block w-2 h-2 rounded-full bg-[#E5C16C] shadow-[0_0_8px_rgba(229,193,108,0.85)]" />
+              <span className="font-display text-[11px] sm:text-xs font-bold tracking-[0.18em] uppercase text-[#E5C16C] truncate">
+                Crachá de Treinador
+              </span>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => onOpenMyDecks()}
-                className="min-h-[36px] rounded-lg px-3 text-xs font-bold bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913] flex items-center gap-1.5 cursor-pointer transition-colors"
+          </div>
+
+          {/* Identidade Principal: Avatar + Medalhão LVL + Nome/Email */}
+          <div className="relative flex items-center gap-4 sm:gap-5">
+            {/* Avatar com moldura metálica e medalhão de nível */}
+            <div className="relative shrink-0">
+              <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl p-[2.5px] bg-gradient-to-br from-[#F6E2A5] via-[#C89B3C] to-[#8A5620] shadow-[0_8px_22px_-8px_rgba(200,155,60,0.45)]">
+                <div className="w-full h-full rounded-[13.5px] overflow-hidden bg-[#0A1024] flex items-center justify-center">
+                  {showAvatarImage ? (
+                    <img
+                      src={profile.avatarUrl}
+                      alt={`Avatar de ${profile.displayName}`}
+                      referrerPolicy="no-referrer"
+                      onError={() => setAvatarFailed(true)}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span className="font-display text-2xl sm:text-3xl font-bold text-[#F6E2A5] select-none">
+                      {initials}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Medalhão LVL sobreposto */}
+              <div
+                data-testid="trainer-level-medallion"
+                className="absolute -bottom-2 -right-2 px-2 py-0.5 rounded-full bg-gradient-to-b from-[#FFF1C2] via-[#E5C16C] to-[#B78228] border-2 border-[#0D142B] shadow-[0_4px_12px_rgba(2,5,14,0.75)] flex items-baseline gap-0.5"
               >
-                <Layers className="w-3.5 h-3.5" />
-                <span>Meus Decks</span>
-              </button>
-              {profile.isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => onToggleAdmin(!showAdmin)}
-                  className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold border flex items-center gap-1.5 cursor-pointer transition-colors ${
-                    showAdmin
-                      ? 'bg-[#C89B3C] text-[#070913] border-[#F6E2A5]'
-                      : 'bg-[#080B18] text-slate-300 border-slate-700 hover:border-[#C89B3C]/60'
-                  }`}
+                <span className="text-[9px] font-extrabold tracking-wider text-[#261805]">
+                  LVL
+                </span>
+                <span className="font-mono-num text-xs sm:text-sm font-black leading-none text-[#0B0E1A]">
+                  {profile.level}
+                </span>
+              </div>
+            </div>
+
+            {/* Nome, badge ADMIN e e-mail */}
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="font-display text-xl sm:text-2xl font-bold text-[#F6E2A5] leading-tight truncate">
+                  {profile.displayName}
+                </h1>
+                {profile.isAdmin && (
+                  <span
+                    data-testid="trainer-admin-badge"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gradient-to-r from-[#C89B3C]/25 to-[#F6E2A5]/15 border border-[#E5C16C]/60 text-[10px] font-bold tracking-wider uppercase text-[#F6E2A5] shrink-0"
+                  >
+                    <ShieldCheck className="w-3 h-3 text-[#E5C16C]" />
+                    <span>ADMIN</span>
+                  </span>
+                )}
+              </div>
+
+              {supabaseEmail ? (
+                <p
+                  data-testid="authenticated-account-info"
+                  className="text-xs sm:text-[13px] text-slate-400 truncate"
                 >
-                  <Settings className="w-3.5 h-3.5" />
-                  <span>Admin</span>
-                </button>
+                  {supabaseEmail}
+                </p>
+              ) : (
+                <p className="text-xs text-slate-400">
+                  {isSupabaseConfigured ? 'Conta não conectada' : 'Modo local'}
+                </p>
               )}
             </div>
           </div>
 
-          <div className="space-y-2">
-            {savedDecks.length === 0 ? (
-              <div className="rounded-lg bg-[#080B18] border border-slate-800 px-3.5 py-4 text-center space-y-2">
-                <p className="text-xs text-slate-400">
-                  Nenhum deck salvo ainda.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => onOpenMyDecks('__new__')}
-                  className="h-8 px-3 rounded-md bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913] text-xs font-bold cursor-pointer"
-                >
-                  Montar Primeiro Deck
-                </button>
-              </div>
-            ) : (
-              savedDecks.map((deck) => {
-                const isActive = deck.id === activeDeckId;
-                const ready = isDeckBattleReady(deck.cardIds);
-                return (
-                  <div
-                    key={deck.id}
-                    className={`min-h-[52px] rounded-lg px-3 py-2 border flex items-center justify-between gap-2 ${
-                      isActive
-                        ? 'bg-[#1D274D] border-[#C89B3C] text-[#F6E2A5]'
-                        : 'bg-[#080B18] border-slate-800 text-slate-300'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold truncate">{deck.name}</p>
-                      <p className="text-[10px] font-mono-num text-slate-400">
-                        <span className={ready ? 'text-emerald-300' : 'text-amber-300'}>
-                          {deck.cardIds.length}/{MAX_DECK_SIZE} cartas
-                        </span>
-                        {isActive && ' · Em uso'}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={isActive}
-                        onClick={() => onSelectActiveDeck(deck.id)}
-                        className={`h-8 px-2.5 rounded-md text-[11px] font-bold border flex items-center gap-1 ${
-                          isActive
-                            ? 'bg-[#0F1733] border-[#C89B3C]/50 text-[#F6E2A5] cursor-default'
-                            : 'bg-[#0A0F22] hover:bg-[#161F42] border-slate-700 text-slate-200 cursor-pointer'
-                        }`}
-                      >
-                        {isActive && <Check className="w-3 h-3" />}
-                        <span>{isActive ? 'Ativo' : 'Usar'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onOpenMyDecks(deck.id)}
-                        className="h-8 px-2.5 rounded-md bg-[#161E3C] hover:bg-[#212D58] border border-slate-700 text-slate-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
-                      >
-                        <Pencil className="w-3 h-3" />
-                        <span>Editar</span>
-                      </button>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-
-        {/* Compact Profile & Persistence */}
-        <div className="lg:col-span-5 space-y-4">
-          <div className="rounded-xl bg-[#10152B] border border-[#C89B3C]/40 p-4 sm:p-5 space-y-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display text-lg font-bold text-[#F6E2A5] truncate">
-                {profile.displayName}
-              </h2>
-              <span className="font-mono-num text-xs font-bold text-[#E5C16C] shrink-0">
-                Nv. {profile.level}
+          {/* Barra de Progresso de XP */}
+          <div className="relative rounded-xl bg-[#070B18]/85 border border-[#C89B3C]/25 px-3.5 py-3 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-display font-bold tracking-wide text-[#F6E2A5]">
+                LVL {profile.level}
+              </span>
+              <span className="font-mono-num text-[11px] font-semibold text-sky-200 tabular-nums">
+                {xpInLevel} / {XP_PER_LEVEL} XP
               </span>
             </div>
 
-            <div className="grid grid-cols-3 gap-2 text-center font-mono-num">
-              <div className="rounded-lg bg-[#080B18] border border-slate-800 p-2">
-                <p className="text-[10px] text-slate-400">XP</p>
-                <p className="text-sm font-bold text-sky-300">{profile.xp}</p>
-              </div>
-              <div className="rounded-lg bg-[#080B18] border border-slate-800 p-2">
-                <p className="text-[10px] text-slate-400">PvE</p>
-                <p className="text-sm font-bold text-emerald-300">
-                  {profile.clearedPveIds.length}/{OPPONENT_PRESETS.length}
-                </p>
-              </div>
-              <div className="rounded-lg bg-[#080B18] border border-slate-800 p-2">
-                <p className="text-[10px] text-slate-400">Pacotes</p>
-                <p className="text-sm font-bold text-[#E5C16C]">{profile.packsOpenedCount}</p>
-              </div>
+            <div
+              role="progressbar"
+              aria-label={`Progresso de XP do nível ${profile.level}`}
+              aria-valuemin={0}
+              aria-valuemax={XP_PER_LEVEL}
+              aria-valuenow={xpInLevel}
+              className="w-full h-3 rounded-full bg-[#111936] border border-slate-700/80 overflow-hidden p-[2px]"
+            >
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-[#38BDF8] via-[#7DD3FC] to-[#F6E2A5] shadow-[0_0_10px_rgba(56,189,248,0.45)] transition-all duration-500 ease-out"
+                style={{ width: `${xpProgressPct}%` }}
+              />
             </div>
+          </div>
 
-            <div className="rounded-lg bg-[#080B18] border border-slate-800 p-3 space-y-2.5">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="flex items-center gap-1.5 font-semibold text-sky-300 shrink-0">
-                  <Database className="w-3.5 h-3.5" />
-                  <span>{isSupabaseConfigured ? 'Conta Google' : 'Local'}</span>
-                </span>
-                <span className="font-mono-num text-[11px] text-slate-400">
-                  {supabaseEmail ? 'Sincronizado' : isSupabaseConfigured ? 'Desconectado' : 'localStorage'}
-                </span>
-              </div>
-
-              {supabaseEmail && (
+          {/* Grade 2x2 de Mini-Cards / Selos de Conquista */}
+          <div className="relative grid grid-cols-2 gap-2.5 sm:gap-3">
+            {achievementBadges.map((badge) => {
+              const Icon = badge.icon;
+              return (
                 <div
-                  data-testid="authenticated-account-info"
-                  className="rounded-md bg-[#0E1630] border border-sky-500/25 px-2.5 py-2 space-y-0.5"
+                  key={badge.id}
+                  data-testid={`profile-stat-${badge.id}`}
+                  className="rounded-xl bg-[#080D1F]/90 border border-[#C89B3C]/25 px-3.5 py-3 flex items-center gap-3 shadow-[inset_0_1px_0_rgba(246,226,165,0.08)]"
                 >
-                  <p className="text-xs font-semibold text-slate-100 truncate">
-                    {profile.displayName}
-                  </p>
-                  <p className="font-mono-num text-[11px] text-sky-200 break-all">
-                    {supabaseEmail}
-                  </p>
+                  <div
+                    className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${badge.iconBgClass}`}
+                  >
+                    <Icon className={`w-4 h-4 ${badge.iconClass}`} />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 truncate">
+                      {badge.label}
+                    </p>
+                    <p
+                      className={`font-mono-num text-base sm:text-lg font-bold leading-tight tabular-nums ${badge.valueClass}`}
+                    >
+                      {badge.value}
+                    </p>
+                  </div>
                 </div>
-              )}
+              );
+            })}
+          </div>
 
-              {isSupabaseConfigured && !supabaseEmail && (
-                <p
-                  data-testid="local-progress-warning"
-                  className="rounded-md bg-amber-950/35 border border-amber-500/30 px-2.5 py-2 text-[11px] leading-snug text-amber-200 flex items-start gap-1.5"
-                >
-                  <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-300" />
-                  <span>Seu progresso atual está salvo apenas neste aparelho até entrar com Google.</span>
-                </p>
-              )}
+          {/* Aviso de progresso local quando não autenticado */}
+          {isSupabaseConfigured && !supabaseEmail && (
+            <p
+              data-testid="local-progress-warning"
+              className="relative rounded-lg bg-amber-950/35 border border-amber-500/30 px-3 py-2 text-[11px] leading-snug text-amber-200 flex items-start gap-2"
+            >
+              <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-300" />
+              <span>
+                Seu progresso atual está salvo apenas neste aparelho até entrar com Google.
+              </span>
+            </p>
+          )}
 
-              {authError && (
-                <p role="alert" className="text-xs text-rose-300">
-                  {authError}
-                </p>
-              )}
+          {authError && (
+            <p role="alert" className="relative text-xs text-rose-300">
+              {authError}
+            </p>
+          )}
 
-              {isSupabaseConfigured && (
-                supabaseEmail ? (
+          {/* Rodapé: Ações da Conta */}
+          {isSupabaseConfigured && (
+            <>
+              <div
+                aria-hidden="true"
+                className="relative h-px bg-gradient-to-r from-transparent via-[#C89B3C]/35 to-transparent"
+              />
+
+              <div className="relative flex justify-end">
+                {supabaseEmail ? (
                   <button
                     type="button"
+                    data-testid="sign-out-button"
                     disabled={authLoading !== null}
                     onClick={handleSignOut}
-                    className="w-full min-h-[40px] rounded-lg bg-[#161D3A] hover:bg-[#222D56] disabled:opacity-60 disabled:cursor-not-allowed text-slate-200 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                    className="w-full sm:w-auto min-h-[40px] px-4 rounded-lg bg-[#111936]/90 hover:bg-[#1A254B] disabled:opacity-60 disabled:cursor-not-allowed border border-slate-700/90 hover:border-slate-500 text-slate-300 hover:text-slate-100 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors"
                   >
                     {authLoading === 'signout' ? (
                       <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
                         <span>Saindo...</span>
                       </>
                     ) : (
                       <>
-                        <LogOut className="w-4 h-4" />
-                        <span>Sair</span>
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Sair da conta</span>
                       </>
                     )}
                   </button>
@@ -393,7 +417,7 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
                     type="button"
                     disabled={authLoading !== null}
                     onClick={handleGoogleSignIn}
-                    className="w-full min-h-[40px] rounded-lg bg-[#C89B3C] hover:bg-[#DFB24D] disabled:opacity-70 disabled:cursor-not-allowed text-[#070913] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                    className="w-full min-h-[42px] rounded-lg bg-[#C89B3C] hover:bg-[#DFB24D] disabled:opacity-70 disabled:cursor-not-allowed text-[#070913] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
                   >
                     {authLoading === 'signin' ? (
                       <>
@@ -407,22 +431,10 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
                       </>
                     )}
                   </button>
-                )
-              )}
-            </div>
-
-            {!canShowDevPanel && (
-              <button
-                type="button"
-                data-testid="reset-local-button"
-                onClick={onResetLocal}
-                className="w-full min-h-[40px] rounded-lg bg-[#0B0F20] hover:bg-rose-950/50 border border-slate-700 hover:border-rose-500/50 text-slate-300 hover:text-rose-200 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Resetar Local</span>
-              </button>
-            )}
-          </div>
+                )}
+              </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -561,7 +573,7 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
           </div>
 
           {/* Quick Actions Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <button
               type="button"
               data-testid="dev-unlock-daily-pack"
@@ -613,203 +625,26 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
               <Coins className="w-3.5 h-3.5 text-[#E5C16C]" />
               <span>+1000 Moedas</span>
             </button>
-
-            <button
-              type="button"
-              data-testid="reset-local-button"
-              onClick={onResetLocal}
-              className="min-h-[42px] rounded-lg px-3 bg-[#0B0F20] hover:bg-rose-950/50 border border-slate-700 hover:border-rose-500/50 text-slate-300 hover:text-rose-200 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors sm:col-span-2 lg:col-span-2"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Resetar local</span>
-            </button>
           </div>
+
+          {resetLocalSection}
         </div>
       )}
 
-      {/* Collapsible Painel /admin */}
-      {profile.isAdmin && showAdmin && (
-        <div className="rounded-xl bg-[#10152B] border border-[#C89B3C]/40 p-4 sm:p-6 space-y-4">
+      {/* Fallback Admin local maintenance when Dev panel is hidden */}
+      {!canShowDevPanel && profile.isAdmin && (
+        <div
+          data-testid="admin-panel"
+          className="rounded-xl bg-[#10152B] border border-[#C89B3C]/40 p-4 sm:p-6 space-y-4"
+        >
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-lg font-bold text-[#F6E2A5] flex items-center gap-2">
               <ShieldCheck className="w-5 h-5 text-[#E5C16C]" />
-              <span>Admin · Nova Carta</span>
+              <span>Admin</span>
             </h2>
           </div>
 
-          {adminSavedMsg && (
-            <div
-              role="status"
-              className="rounded-lg bg-emerald-950/70 border border-emerald-500/60 px-4 py-2.5 text-xs text-emerald-200"
-            >
-              {adminSavedMsg}
-            </div>
-          )}
-
-          <form onSubmit={handleAdminCreate} className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="adm-name" className="block text-xs text-slate-300 mb-1">
-                  Nome da Carta
-                </label>
-                <input
-                  id="adm-name"
-                  required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Ex.: Enrico"
-                  className="w-full min-h-[44px] rounded-lg bg-[#080B18] border border-slate-700 px-3 text-sm text-slate-100"
-                />
-              </div>
-              <div>
-                <label htmlFor="adm-sub" className="block text-xs text-slate-300 mb-1">
-                  Subtítulo / Edição
-                </label>
-                <input
-                  id="adm-sub"
-                  required
-                  value={subtitle}
-                  onChange={(e) => setSubtitle(e.target.value)}
-                  placeholder="Ex.: Mercador do Gengar"
-                  className="w-full min-h-[44px] rounded-lg bg-[#080B18] border border-slate-700 px-3 text-sm text-slate-100"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="adm-rarity" className="block text-xs text-slate-300 mb-1">
-                  Raridade
-                </label>
-                <select
-                  id="adm-rarity"
-                  value={rarity}
-                  onChange={(e) => setRarity(e.target.value as Rarity)}
-                  className="w-full min-h-[44px] rounded-lg bg-[#080B18] border border-slate-700 px-3 text-sm text-slate-100"
-                >
-                  <option value="comum">Comum</option>
-                  <option value="incomum">Incomum</option>
-                  <option value="rara">Rara</option>
-                  <option value="epica">Épica</option>
-                  <option value="mitica">Mítica</option>
-                </select>
-              </div>
-              <div>
-                <label htmlFor="adm-t1" className="block text-xs text-slate-300 mb-1">
-                  Tipo
-                </label>
-                <select
-                  id="adm-t1"
-                  value={primaryType}
-                  onChange={(e) => setPrimaryType(e.target.value as ElementType)}
-                  className="w-full min-h-[44px] rounded-lg bg-[#080B18] border border-slate-700 px-3 text-sm text-slate-100"
-                >
-                  {ELEMENT_LIST.map((el) => (
-                    <option key={el} value={el}>
-                      {ELEMENT_META[el].label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
-              <div>
-                <label htmlFor="adm-atk" className="block text-xs text-slate-300 mb-1">
-                  ATQ (1–6)
-                </label>
-                <input
-                  id="adm-atk"
-                  type="number"
-                  min={1}
-                  max={6}
-                  value={baseAtk}
-                  onChange={(e) => handleStatsChange(Number(e.target.value), baseHp, passiveTier)}
-                  className="w-full min-h-[44px] rounded-lg bg-[#080B18] border border-slate-700 px-3 text-sm font-mono-num text-slate-100"
-                />
-              </div>
-              <div>
-                <label htmlFor="adm-hp" className="block text-xs text-slate-300 mb-1">
-                  Vida (1–7)
-                </label>
-                <input
-                  id="adm-hp"
-                  type="number"
-                  min={1}
-                  max={7}
-                  value={baseHp}
-                  onChange={(e) => handleStatsChange(baseAtk, Number(e.target.value), passiveTier)}
-                  className="w-full min-h-[44px] rounded-lg bg-[#080B18] border border-slate-700 px-3 text-sm font-mono-num text-slate-100"
-                />
-              </div>
-              <div className="col-span-2 sm:col-span-2">
-                <label htmlFor="adm-tier" className="block text-xs text-slate-300 mb-1">
-                  Passiva (Peso)
-                </label>
-                <select
-                  id="adm-tier"
-                  value={passiveTier}
-                  onChange={(e) =>
-                    handleStatsChange(baseAtk, baseHp, e.target.value as PassiveTier)
-                  }
-                  className="w-full min-h-[44px] rounded-lg bg-[#080B18] border border-slate-700 px-3 text-sm text-slate-100"
-                >
-                  {(Object.keys(PASSIVE_TIER_LABELS) as PassiveTier[]).map((tier) => (
-                    <option key={tier} value={tier}>
-                      {PASSIVE_TIER_LABELS[tier]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label htmlFor="adm-cost" className="block text-xs text-slate-300 mb-1">
-                  Custo Auto (1–6)
-                </label>
-                <input
-                  id="adm-cost"
-                  type="number"
-                  min={1}
-                  max={6}
-                  value={cost}
-                  onChange={(e) => setCost(Math.min(6, Math.max(1, Number(e.target.value) || 1)))}
-                  className="w-full min-h-[44px] rounded-lg bg-[#080B18] border border-sky-500/50 px-3 text-sm font-mono-num font-bold text-sky-300"
-                />
-              </div>
-              <div>
-                <label htmlFor="adm-passive" className="block text-xs text-slate-300 mb-1">
-                  Nome da Passiva
-                </label>
-                <input
-                  id="adm-passive"
-                  value={passiveName}
-                  onChange={(e) => setPassiveName(e.target.value)}
-                  placeholder="Ex.: Olho de Mercado"
-                  className="w-full min-h-[44px] rounded-lg bg-[#080B18] border border-slate-700 px-3 text-sm text-slate-100"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label htmlFor="adm-pdesc" className="block text-xs text-slate-300 mb-1">
-                Descrição da Passiva
-              </label>
-              <input
-                id="adm-pdesc"
-                value={passiveDesc}
-                onChange={(e) => setPassiveDesc(e.target.value)}
-                placeholder="Efeito tático da carta na arena..."
-                className="w-full min-h-[44px] rounded-lg bg-[#080B18] border border-slate-700 px-3 text-sm text-slate-100"
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="min-h-[44px] rounded-lg bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913] font-bold text-sm px-5 flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Adicionar Carta</span>
-            </button>
-          </form>
+          {resetLocalSection}
         </div>
       )}
     </section>

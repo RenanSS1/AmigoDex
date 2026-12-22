@@ -1,30 +1,31 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Coins, PackageOpen, Settings, Swords, User, Volume2, VolumeX } from 'lucide-react';
+import { BookOpen, Coins, PackageOpen, Swords, User, Volume2, VolumeX } from 'lucide-react';
 import { AmigoDexAlbum, type AlbumMode } from './components/AmigoDexAlbum';
+import { AuthGateScreen } from './components/AuthGateScreen';
 import { BattleArena } from './components/BattleArena';
-import { CardCornerOrnaments } from './components/CardCornerOrnaments';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PackOpener } from './components/PackOpener';
 import { ProfileAdminView } from './components/ProfileAdminView';
-import { PWAInstallButton } from './components/PWAInstallButton';
 import { StarterPickerScreen } from './components/StarterPickerScreen';
 import { soundFx } from './game/audio';
-import { formatCountdownHMS, getMsUntilNextDailyPack } from './game/economy';
-import { isValidRoomCode, normalizeRoomCode } from './game/seededRng';
-import type { BattleMode, CardDefinition } from './game/types';
+import type { BattleMode } from './game/types';
+import {
+  capturePendingRoomFromUrl,
+  consumePendingRoomCode,
+  resolveHydrationOutcome,
+  resolvePostSyncDestination,
+  type AuthGateStatus,
+} from './services/authGate';
 import {
   clearActivePvpRoomCode,
   clearPendingPvpInviteCode,
   loadActivePvpRoomCode,
-  loadPendingPvpInviteCode,
   savePendingPvpInviteCode,
 } from './services/pvp';
 import {
-  DEFAULT_DEV_FLAGS,
   applyBattleOutcome,
   applyEvolution,
   applyPackOpening,
-  canClaimDailyPack,
   chooseStarterCard,
   clearLocalState,
   createStarterState,
@@ -38,7 +39,6 @@ import {
   hydrateFromSupabaseIfSignedIn,
   loadLocalState,
   mergeCatalog,
-  saveAdminCard,
   saveDeck,
   saveLocalState,
   selectActiveDeck,
@@ -48,59 +48,46 @@ import {
   type PersistedAppState,
   type SavedDeck,
 } from './services/repository';
-import { supabase } from './services/supabase';
+import { signInWithGoogle, signOutSupabase, supabase } from './services/supabase';
 
 type AppTab = 'packs' | 'album' | 'arena' | 'deck';
 
 export default function App() {
   const [pendingPvpRoomCode, setPendingPvpRoomCode] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
-    const params = new URLSearchParams(window.location.search);
-    const rawSala = params.get('sala');
-    if (rawSala) {
-      const normalized = normalizeRoomCode(rawSala);
-      if (isValidRoomCode(normalized)) {
-        savePendingPvpInviteCode(normalized);
-        return normalized;
-      }
-    }
-    return loadPendingPvpInviteCode();
+    return capturePendingRoomFromUrl(window.location.search);
   });
 
-  const [gamePhase, setGamePhase] = useState<'title' | 'playing'>(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      if (
-        params.get('autostart') === '1' ||
-        params.has('code') ||
-        params.has('sala') ||
-        window.location.hash.includes('access_token=') ||
-        Boolean(loadPendingPvpInviteCode()) ||
-        Boolean(loadActivePvpRoomCode())
-      ) {
-        return 'playing';
-      }
-    }
-    return 'title';
-  });
+  const [authGateStatus, setAuthGateStatus] = useState<AuthGateStatus>(() =>
+    supabase ? 'checking' : 'unauthenticated'
+  );
+  const [gateSyncError, setGateSyncError] = useState<string | null>(null);
 
   const [state, setState] = useState<PersistedAppState>(() => loadLocalState());
   const [activeTab, setActiveTab] = useState<AppTab>('packs');
   const [albumMode, setAlbumMode] = useState<AlbumMode>('collection');
   const [editingDeckId, setEditingDeckId] = useState<string | null>(null);
-  const [showAdminPanel, setShowAdminPanel] = useState(false);
   const [inBattle, setInBattle] = useState(false);
   const [muted, setMuted] = useState(false);
   const [supabaseEmail, setSupabaseEmail] = useState<string | undefined>();
   const [syncError, setSyncError] = useState<string | null>(null);
-  const [now, setNow] = useState<Date>(() => new Date());
   const stateRef = useRef(state);
+  const authGateStatusRef = useRef(authGateStatus);
   const hydratedEmailRef = useRef<string | null>(null);
+  const hydrationRunIdRef = useRef(0);
   const syncToastTimerRef = useRef<number | null>(null);
+  const runHydrationRef = useRef<((options?: { showLoading?: boolean }) => Promise<void>) | null>(
+    null
+  );
+  const resetOnSignOutRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
+
+  useEffect(() => {
+    authGateStatusRef.current = authGateStatus;
+  }, [authGateStatus]);
 
   useEffect(() => {
     const showSyncError = (message: string) => {
@@ -128,13 +115,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
-    document.body.dataset.state = gamePhase;
-  }, [gamePhase]);
+    document.body.dataset.state = authGateStatus === 'ready' ? 'playing' : 'auth';
+  }, [authGateStatus]);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
@@ -144,44 +126,91 @@ export default function App() {
     let active = true;
     let authTimer: number | null = null;
 
-    const hydrateSession = async () => {
-      const res = await hydrateFromSupabaseIfSignedIn(stateRef.current);
-      if (!active) return;
-
-      if (res.error) {
-        setSyncError(`Erro ao carregar dados da nuvem: ${res.error}`);
-        if (syncToastTimerRef.current !== null) {
-          window.clearTimeout(syncToastTimerRef.current);
-        }
-        syncToastTimerRef.current = window.setTimeout(() => {
-          setSyncError(null);
-          syncToastTimerRef.current = null;
-        }, 8000);
-        if (res.email) {
-          setSupabaseEmail(res.email);
-        }
-        return;
+    const resetOnSignOut = () => {
+      if (authTimer !== null) {
+        window.clearTimeout(authTimer);
+        authTimer = null;
       }
-
-      if (res.skippedDueToPendingSync) {
-        if (res.email) {
-          setSupabaseEmail(res.email);
-        }
-        return;
-      }
-
-      if (!res.email) return;
-      hydratedEmailRef.current = res.email;
-      setSupabaseEmail(res.email);
-      setState(res.state);
-      saveLocalState(res.state);
+      hydrationRunIdRef.current += 1;
+      hydratedEmailRef.current = null;
+      clearLocalState();
+      clearActivePvpRoomCode();
+      clearPendingPvpInviteCode();
+      setPendingPvpRoomCode(null);
+      const fresh = createStarterState();
+      setSyncError(null);
+      setGateSyncError(null);
+      setSupabaseEmail(undefined);
+      setState(fresh);
+      setActiveTab('packs');
+      setAlbumMode('collection');
+      setEditingDeckId(null);
+      setInBattle(false);
+      setAuthGateStatus('unauthenticated');
     };
+
+    const hydrateSession = async (options?: { showLoading?: boolean }) => {
+      if (!supabase) {
+        if (!active) return;
+        setAuthGateStatus('unauthenticated');
+        return;
+      }
+
+      const runId = ++hydrationRunIdRef.current;
+      const wasAlreadyReady = authGateStatusRef.current === 'ready';
+
+      if (options?.showLoading || !wasAlreadyReady) {
+        setGateSyncError(null);
+        if (authGateStatusRef.current !== 'checking' || options?.showLoading) {
+          setAuthGateStatus('syncing');
+        }
+      }
+
+      const res = await hydrateFromSupabaseIfSignedIn(stateRef.current);
+      if (!active || runId !== hydrationRunIdRef.current) return;
+
+      const outcome = resolveHydrationOutcome(res, wasAlreadyReady);
+
+      if (outcome.nextStatus === 'sync_error') {
+        if (outcome.email) {
+          setSupabaseEmail(outcome.email);
+        }
+        setGateSyncError(outcome.errorMessage);
+        setAuthGateStatus('sync_error');
+        return;
+      }
+
+      if (outcome.nextStatus === 'unauthenticated') {
+        hydratedEmailRef.current = null;
+        setSupabaseEmail(undefined);
+        setGateSyncError(null);
+        setAuthGateStatus('unauthenticated');
+        return;
+      }
+
+      if (outcome.shouldApplyState && outcome.email) {
+        hydratedEmailRef.current = outcome.email;
+        setSupabaseEmail(outcome.email);
+        setState(res.state);
+        saveLocalState(res.state);
+      } else if (outcome.email) {
+        setSupabaseEmail(outcome.email);
+      }
+
+      setGateSyncError(null);
+      setAuthGateStatus('ready');
+    };
+
+    runHydrationRef.current = hydrateSession;
+    resetOnSignOutRef.current = resetOnSignOut;
 
     void hydrateSession();
 
     if (!supabase) {
       return () => {
         active = false;
+        runHydrationRef.current = null;
+        resetOnSignOutRef.current = null;
       };
     }
 
@@ -191,13 +220,21 @@ export default function App() {
       const sessionEmail = session?.user?.email ?? null;
 
       if (event === 'TOKEN_REFRESHED') {
-        if (sessionEmail && hydratedEmailRef.current === sessionEmail) {
+        if (
+          authGateStatusRef.current === 'ready' &&
+          sessionEmail &&
+          hydratedEmailRef.current === sessionEmail
+        ) {
           return;
         }
       }
 
       if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') && session?.user) {
-        if (event === 'SIGNED_IN' && sessionEmail && hydratedEmailRef.current === sessionEmail) {
+        if (
+          authGateStatusRef.current === 'ready' &&
+          sessionEmail &&
+          hydratedEmailRef.current === sessionEmail
+        ) {
           return;
         }
         if (authTimer !== null) {
@@ -205,32 +242,17 @@ export default function App() {
         }
         authTimer = window.setTimeout(() => {
           authTimer = null;
-          void hydrateSession();
+          void hydrateSession({ showLoading: true });
         }, 0);
       } else if (event === 'SIGNED_OUT') {
-        if (authTimer !== null) {
-          window.clearTimeout(authTimer);
-          authTimer = null;
-        }
-        hydratedEmailRef.current = null;
-        clearLocalState();
-        clearActivePvpRoomCode();
-        clearPendingPvpInviteCode();
-        setPendingPvpRoomCode(null);
-        const fresh = createStarterState();
-        setSyncError(null);
-        setSupabaseEmail(undefined);
-        setState(fresh);
-        setActiveTab('packs');
-        setAlbumMode('collection');
-        setEditingDeckId(null);
-        setShowAdminPanel(false);
-        setInBattle(false);
+        resetOnSignOut();
       }
     });
 
     return () => {
       active = false;
+      runHydrationRef.current = null;
+      resetOnSignOutRef.current = null;
       if (authTimer !== null) {
         window.clearTimeout(authTimer);
         authTimer = null;
@@ -240,27 +262,35 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (gamePhase !== 'title') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        handleStartGame();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [gamePhase]);
+    if (authGateStatus !== 'ready' || !state.profile.hasChosenStarter) return;
 
-  useEffect(() => {
-    if (gamePhase !== 'playing' || !state.profile.hasChosenStarter) return;
-    if (pendingPvpRoomCode) {
+    const destination = resolvePostSyncDestination(
+      state.profile.hasChosenStarter,
+      pendingPvpRoomCode
+    );
+
+    if (destination === 'arena_pvp') {
+      const consumedCode = consumePendingRoomCode(pendingPvpRoomCode);
+      if (consumedCode && consumedCode !== pendingPvpRoomCode) {
+        setPendingPvpRoomCode(consumedCode);
+      }
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('sala')) {
+          url.searchParams.delete('sala');
+          const nextSearch = url.searchParams.toString();
+          const cleanUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}${url.hash}`;
+          window.history.replaceState({}, '', cleanUrl);
+        }
+      }
       setActiveTab('arena');
       return;
     }
+
     if (supabaseEmail && loadActivePvpRoomCode()) {
       setActiveTab('arena');
     }
-  }, [gamePhase, pendingPvpRoomCode, state.profile.hasChosenStarter, supabaseEmail]);
+  }, [authGateStatus, pendingPvpRoomCode, state.profile.hasChosenStarter, supabaseEmail]);
 
   const handleClearPvpInvite = () => {
     setPendingPvpRoomCode(null);
@@ -276,16 +306,37 @@ export default function App() {
     }
   };
 
-  const handleStartGame = () => {
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
+  const handleGoogleSignIn = async () => {
+    if (typeof window !== 'undefined') {
+      const captured = capturePendingRoomFromUrl(window.location.search);
+      const codeToPreserve = captured ?? pendingPvpRoomCode;
+      if (codeToPreserve) {
+        savePendingPvpInviteCode(codeToPreserve);
+        setPendingPvpRoomCode(codeToPreserve);
+      }
     }
-    setGamePhase('playing');
+    await signInWithGoogle();
+  };
+
+  const handleRetrySync = () => {
+    void runHydrationRef.current?.({ showLoading: true });
+  };
+
+  const handleGateSignOut = async () => {
+    try {
+      await signOutSupabase();
+    } catch {
+      try {
+        await supabase?.auth.signOut({ scope: 'local' });
+      } catch {
+        // Ignore local signOut fallback error
+      }
+    } finally {
+      resetOnSignOutRef.current?.();
+    }
   };
 
   const catalog = useMemo(() => mergeCatalog(state.customCards), [state.customCards]);
-  const dailyAvailable = canClaimDailyPack(state.profile, now);
-  const dailyCountdown = formatCountdownHMS(getMsUntilNextDailyPack(now));
 
   const toggleMute = () => {
     const next = !muted;
@@ -378,11 +429,6 @@ export default function App() {
     setActiveTab('album');
     setAlbumMode('decks');
     setEditingDeckId(deckIdToEdit ?? null);
-    setShowAdminPanel(false);
-  };
-
-  const handleSaveAdminCard = (card: CardDefinition) => {
-    setState((prev) => saveAdminCard(prev, card));
   };
 
   const handleConfirmStarter = (cardId: string) => {
@@ -393,7 +439,6 @@ export default function App() {
       setActiveTab('packs');
       setAlbumMode('collection');
       setEditingDeckId(null);
-      setShowAdminPanel(false);
     }
   };
 
@@ -404,14 +449,7 @@ export default function App() {
     setActiveTab('packs');
     setAlbumMode('collection');
     setEditingDeckId(null);
-    setShowAdminPanel(false);
     setInBattle(false);
-  };
-
-  const openAdminShortcut = () => {
-    if (!state.profile.isAdmin) return;
-    setActiveTab('deck');
-    setShowAdminPanel(true);
   };
 
   const dismissSyncError = () => {
@@ -440,77 +478,18 @@ export default function App() {
     </div>
   ) : null;
 
-  // === TITLE / ARRIVAL SCREEN ===
-  if (gamePhase === 'title') {
+  // === MANDATORY AUTH + SUPABASE SYNC GATE ===
+  if (authGateStatus !== 'ready') {
     return (
-      <main className="min-h-[100dvh] flex items-center justify-center px-4 py-8 relative overflow-hidden">
-        <OfflineIndicator />
-        {syncErrorBanner}
-
-        <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-          <div className="lg:col-span-6 space-y-5 text-center lg:text-left">
-            <div className="inline-flex items-center gap-2 text-xs font-semibold tracking-widest uppercase text-[#E5C16C]">
-              <svg viewBox="0 0 24 24" className="w-4 h-4" aria-hidden="true">
-                <polygon
-                  points="12,2 21,7 21,17 12,22 3,17 3,7"
-                  fill="none"
-                  stroke="#C89B3C"
-                  strokeWidth="2"
-                />
-                <polygon points="12,6 16,12 12,18 8,12" fill="#38BDF8" />
-              </svg>
-              <span>Temporada 1 · PalHeimMon</span>
-            </div>
-
-            <h1 className="font-display text-4xl sm:text-5xl font-extrabold text-[#F6E2A5] leading-tight text-balance">
-              AmigoDex
-            </h1>
-
-            <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-md mx-auto lg:mx-0">
-              Abra pacotes diários, evolua suas cartas e vença o Desafio do Criador na Arena AmigoDex.
-            </p>
-
-            <div className="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-3 pt-1">
-              <button
-                type="button"
-                data-start="true"
-                onClick={handleStartGame}
-                className="w-full sm:w-auto min-h-[50px] rounded-lg bg-[#C89B3C] hover:bg-[#DFB24D] border border-[#F6E2A5]/60 text-[#070913] font-bold text-sm px-8 py-3 cursor-pointer transition-colors"
-              >
-                Entrar no AmigoDex
-              </button>
-              <PWAInstallButton />
-            </div>
-          </div>
-
-          <div className="lg:col-span-6 flex justify-center">
-            <div className="relative w-60 sm:w-76">
-              <div
-                className="absolute -inset-6 rounded-full blur-3xl opacity-45 pointer-events-none"
-                style={{
-                  background:
-                    'radial-gradient(circle, rgba(56,189,248,0.35), rgba(200,155,60,0.22), transparent)',
-                }}
-              />
-              <div className="relative aspect-[3/4] rounded-xl border-2 border-[#C89B3C]/80 overflow-hidden shadow-2xl bg-[#0B0F20]">
-                <CardCornerOrnaments color="#F6E2A5" size={18} />
-                <img
-                  src="/assets/booster-pack.webp"
-                  alt="Pacote Booster AmigoDex PalHeimMon"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-                <div className="absolute bottom-4 inset-x-4 text-center">
-                  <p className="font-display text-sm font-bold text-[#F6E2A5]">
-                    {dailyAvailable ? 'Pacote Diário Pronto' : dailyCountdown}
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </main>
+      <AuthGateScreen
+        status={authGateStatus}
+        pendingPvpRoomCode={pendingPvpRoomCode}
+        supabaseEmail={supabaseEmail}
+        syncErrorMessage={gateSyncError}
+        onGoogleSignIn={handleGoogleSignIn}
+        onRetrySync={handleRetrySync}
+        onSignOut={handleGateSignOut}
+      />
     );
   }
 
@@ -565,10 +544,7 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => {
-                    setActiveTab(item.id);
-                    if (item.id !== 'deck') setShowAdminPanel(false);
-                  }}
+                  onClick={() => setActiveTab(item.id)}
                   className={`py-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors border-b-2 ${
                     active
                       ? 'text-[#F6E2A5] border-[#C89B3C]'
@@ -581,7 +557,7 @@ export default function App() {
             })}
           </nav>
 
-          {/* Right Compact Utilities: Coins + Admin Gear + Sound */}
+          {/* Right Compact Utilities: Coins + Sound */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <div
               data-testid="header-coins-pill"
@@ -592,22 +568,6 @@ export default function App() {
                 {state.profile.coins}
               </span>
             </div>
-
-            {state.profile.isAdmin && (
-              <button
-                type="button"
-                onClick={openAdminShortcut}
-                aria-label="Abrir Admin"
-                title="Painel Admin"
-                className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg border flex items-center justify-center cursor-pointer transition-colors ${
-                  activeTab === 'deck' && showAdminPanel
-                    ? 'bg-[#1C254A] border-[#C89B3C] text-[#F6E2A5]'
-                    : 'bg-[#10152B] hover:bg-[#192142] border-[#C89B3C]/35 text-slate-300'
-                }`}
-              >
-                <Settings className="w-4 h-4" />
-              </button>
-            )}
 
             <button
               type="button"
@@ -690,12 +650,9 @@ export default function App() {
             savedDecks={state.savedDecks}
             activeDeckId={state.activeDeckId}
             supabaseEmail={supabaseEmail}
-            showAdmin={showAdminPanel}
             devFlags={devFlags}
-            onToggleAdmin={setShowAdminPanel}
             onSelectActiveDeck={handleSelectActiveDeck}
             onOpenMyDecks={(deckId) => handleOpenMyDecks(deckId)}
-            onSaveAdminCard={handleSaveAdminCard}
             onUpdateDevFlags={handleUpdateDevFlags}
             onDevUnlockAllCards={handleDevUnlockAllCards}
             onDevMaxEvolutionAll={handleDevMaxEvolutionAll}
@@ -719,10 +676,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => {
-                  setActiveTab(item.id);
-                  if (item.id !== 'deck') setShowAdminPanel(false);
-                }}
+                onClick={() => setActiveTab(item.id)}
                 className={`h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
                   active ? 'text-[#F6E2A5]' : 'text-slate-400'
                 }`}

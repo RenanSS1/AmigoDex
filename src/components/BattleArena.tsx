@@ -9,6 +9,7 @@ import {
   Clock,
   Coins,
   Heart,
+  HelpCircle,
   Layers,
   Loader2,
   LogIn,
@@ -34,6 +35,10 @@ import {
   type SavedDeck,
 } from '../game/decks';
 import { ELEMENT_META } from '../game/elements';
+import {
+  hasSeenBattleTutorial,
+  markBattleTutorialSeen,
+} from '../game/battleTutorial';
 import { getDeckReadinessGuidance } from '../game/onboarding';
 import {
   MAX_BOARD_SIZE,
@@ -96,6 +101,7 @@ import {
 } from '../services/pvp';
 import { isSupabaseConfigured, signInWithGoogle } from '../services/supabase';
 import { PvpLobbyModal } from './PvpLobbyModal';
+import { BattleTutorialModal } from './BattleTutorialModal';
 import { CardArtwork } from './CardArtwork';
 import { ElementCrest, ElementIcon } from './ElementBadge';
 import { EvolutionLevelPips } from './AmigoCard';
@@ -1014,6 +1020,11 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   const [selectedPreset, setSelectedPreset] = useState<OpponentPreset | null>(null);
   const [pvpRoom, setPvpRoom] = useState<PvpRoomRow | null>(null);
   const [pvpLobbyOpen, setPvpLobbyOpen] = useState(false);
+  const [tutorialOpen, setTutorialOpen] = useState<boolean>(() => !hasSeenBattleTutorial());
+  const handleCloseTutorial = () => {
+    markBattleTutorialSeen();
+    setTutorialOpen(false);
+  };
   const [pvpTurnSecondsLeft, setPvpTurnSecondsLeft] = useState(PVP_TURN_DURATION_SECONDS);
   const [pvpStatusNotice, setPvpStatusNotice] = useState<string | null>(null);
   const [pvpConcedeConfirmOpen, setPvpConcedeConfirmOpen] = useState(false);
@@ -2508,9 +2519,23 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           <h1 className="font-display text-xl sm:text-2xl font-bold text-[#F6E2A5]">
             Arena de Batalha
           </h1>
-          <span className="font-mono-num text-xs text-slate-400">
-            PvE {clearedPveIds.length}/{OPPONENT_PRESETS.length} · 20 HP
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="font-mono-num text-xs text-slate-400">
+              PvE {clearedPveIds.length}/{OPPONENT_PRESETS.length} · 20 HP
+            </span>
+            <button
+              type="button"
+              data-testid="arena-tutorial-open-btn"
+              onClick={() => setTutorialOpen(true)}
+              aria-label="Abrir tutorial da Arena"
+              title="Tutorial rápido da Arena"
+              className="arena-clip-chamfer-sm arena-plate-frame-cyan w-7 h-7 shrink-0 cursor-pointer transition-transform active:scale-95 group"
+            >
+              <span className="arena-clip-chamfer-sm w-full h-full bg-[#0F1E3F] group-hover:bg-[#193060] text-sky-300 flex items-center justify-center transition-colors">
+                <HelpCircle className="w-3.5 h-3.5" />
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* Destaque Multiplayer PvP por Código de Sala */}
@@ -2839,6 +2864,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
             void startPvpMatch(room);
           }}
         />
+        <BattleTutorialModal open={tutorialOpen} onClose={handleCloseTutorial} />
       </section>
     );
   }
@@ -3046,6 +3072,19 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           >
             <span className="arena-clip-chamfer-sm w-full h-full bg-[#142044] group-hover:bg-[#1E2E5E] text-[#F6E2A5] flex items-center justify-center transition-colors">
               <ArrowLeft className="w-3.5 h-3.5" />
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="arena-battle-tutorial-btn"
+            aria-label="Abrir tutorial da Arena"
+            title="Tutorial rápido"
+            onClick={() => setTutorialOpen(true)}
+            className="arena-clip-chamfer-sm arena-plate-frame-subtle w-[26px] h-[26px] shrink-0 cursor-pointer transition-transform active:scale-95 group"
+          >
+            <span className="arena-clip-chamfer-sm w-full h-full bg-[#101C3B] group-hover:bg-[#192D5C] text-sky-300 flex items-center justify-center transition-colors font-mono-num text-[12px] font-bold">
+              ?
             </span>
           </button>
 
@@ -4552,6 +4591,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           </ArenaChamferPlate>
         </div>
       )}
+      <BattleTutorialModal open={tutorialOpen} onClose={handleCloseTutorial} />
     </section>
   );
 };

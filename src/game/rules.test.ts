@@ -36,6 +36,11 @@ import {
   sanitizeAccessoryId,
 } from './decks';
 import {
+  BATTLE_TUTORIAL_STORAGE_KEY,
+  hasSeenBattleTutorial,
+  markBattleTutorialSeen,
+} from './battleTutorial';
+import {
   getDeckReadinessGuidance,
   getStarterEligibleCards,
   getUsableDeckCardCount,
@@ -88,6 +93,15 @@ import {
   getEffectivePassiveTimings,
 } from './passiveAnimation';
 import { sanitizeDeckIds } from '../services/repository';
+import {
+  capturePendingRoomFromUrl,
+  consumePendingRoomCode,
+  formatFriendlySyncError,
+  resolveHydrationOutcome,
+  resolvePostSyncDestination,
+  type StorageLike,
+} from '../services/authGate';
+import { PVP_PENDING_INVITE_STORAGE_KEY } from '../services/pvp';
 import {
   ROOM_CODE_ALPHABET,
   createSeededRng,
@@ -3448,4 +3462,114 @@ test('PvP deck snapshot, share link, and WhatsApp URL helpers work accurately', 
   const decoded = decodeURIComponent(waUrl.slice('https://wa.me/?text='.length));
   assert.ok(decoded.includes('A7K9P2'));
   assert.ok(decoded.includes('https://amigodex.app/?sala=A7K9P2'));
+});
+
+test('AuthGate: preserves ?sala=CODIGO across OAuth via sessionStorage and clears key on consumption', () => {
+  const store = new Map<string, string>();
+  const mockSessionStorage: StorageLike = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => {
+      store.set(k, v);
+    },
+    removeItem: (k) => {
+      store.delete(k);
+    },
+  };
+
+  // 1. User lands with ?sala=a7k9p2 before OAuth redirect -> saved normalized in sessionStorage
+  const capturedBeforeOAuth = capturePendingRoomFromUrl('?sala=a7k-9p2', mockSessionStorage);
+  assert.equal(capturedBeforeOAuth, 'A7K9P2');
+  assert.equal(store.get(PVP_PENDING_INVITE_STORAGE_KEY), 'A7K9P2');
+
+  // 2. After OAuth returns to origin without ?sala=, code is restored from sessionStorage
+  const restoredAfterOAuth = capturePendingRoomFromUrl('?code=oauth_code_123', mockSessionStorage);
+  assert.equal(restoredAfterOAuth, 'A7K9P2');
+  assert.equal(store.get(PVP_PENDING_INVITE_STORAGE_KEY), 'A7K9P2');
+
+  // 3. Consuming after login + sync returns code and clears sessionStorage key
+  const consumed = consumePendingRoomCode(restoredAfterOAuth, mockSessionStorage);
+  assert.equal(consumed, 'A7K9P2');
+  assert.equal(store.has(PVP_PENDING_INVITE_STORAGE_KEY), false);
+
+  // 4. Subsequent loads without ?sala= return null
+  assert.equal(capturePendingRoomFromUrl('', mockSessionStorage), null);
+
+  // 5. Invalid room codes in URL are ignored and never stored
+  assert.equal(capturePendingRoomFromUrl('?sala=INVALID01', mockSessionStorage), null);
+  assert.equal(store.has(PVP_PENDING_INVITE_STORAGE_KEY), false);
+});
+
+test('AuthGate: enforces 2-state login & Supabase sync gate and never unlocks on sync error', () => {
+  const starterState = createStarterState();
+
+  // State 1: No session -> unauthenticated (blocks game)
+  const noSession = resolveHydrationOutcome({ state: starterState }, false);
+  assert.equal(noSession.nextStatus, 'unauthenticated');
+  assert.equal(noSession.shouldApplyState, false);
+  assert.equal(noSession.errorMessage, null);
+
+  // State 2 error: Network/Supabase error -> sync_error (blocks game, does NOT apply local state)
+  const networkFailure = resolveHydrationOutcome(
+    { state: starterState, email: 'player@example.com', error: 'Failed to fetch' },
+    false
+  );
+  assert.equal(networkFailure.nextStatus, 'sync_error');
+  assert.equal(networkFailure.shouldApplyState, false);
+  assert.equal(networkFailure.email, 'player@example.com');
+  assert.ok(networkFailure.errorMessage?.includes('Sem conexão'));
+
+  // State 2 error when Supabase is paused/unavailable
+  const pausedMsg = formatFriendlySyncError('503 Service Unavailable');
+  assert.ok(pausedMsg.includes('temporariamente indisponível'));
+
+  // Pending sync before initial ready cannot unlock with local state
+  const pendingBeforeReady = resolveHydrationOutcome(
+    { state: starterState, email: 'player@example.com', skippedDueToPendingSync: true },
+    false
+  );
+  assert.equal(pendingBeforeReady.nextStatus, 'sync_error');
+  assert.equal(pendingBeforeReady.shouldApplyState, false);
+
+  // Pending sync while already ready keeps user in game without overwriting state
+  const pendingWhileReady = resolveHydrationOutcome(
+    { state: starterState, email: 'player@example.com', skippedDueToPendingSync: true },
+    true
+  );
+  assert.equal(pendingWhileReady.nextStatus, 'ready');
+  assert.equal(pendingWhileReady.shouldApplyState, false);
+
+  // State 3: Successful sync with session -> ready and applies remote state
+  const synced = resolveHydrationOutcome(
+    { state: starterState, email: 'player@example.com' },
+    false
+  );
+  assert.equal(synced.nextStatus, 'ready');
+  assert.equal(synced.shouldApplyState, true);
+  assert.equal(synced.errorMessage, null);
+  assert.equal(synced.email, 'player@example.com');
+
+  // Post-sync routing respects has_chosen_starter first, then pending PvP room
+  assert.equal(resolvePostSyncDestination(false, null), 'starter_picker');
+  assert.equal(resolvePostSyncDestination(false, 'A7K9P2'), 'starter_picker');
+  assert.equal(resolvePostSyncDestination(true, 'A7K9P2'), 'arena_pvp');
+  assert.equal(resolvePostSyncDestination(true, null), 'app');
+});
+
+test('battleTutorial: persists seen flag safely in localStorage', () => {
+  const store = new Map<string, string>();
+  const mockStorage: Pick<Storage, 'getItem' | 'setItem'> = {
+    getItem: (key) => store.get(key) ?? null,
+    setItem: (key, value) => {
+      store.set(key, value);
+    },
+  };
+
+  assert.equal(hasSeenBattleTutorial(mockStorage), false);
+  markBattleTutorialSeen(mockStorage);
+  assert.equal(store.get(BATTLE_TUTORIAL_STORAGE_KEY), 'true');
+  assert.equal(hasSeenBattleTutorial(mockStorage), true);
+
+  // Undefined storage returns false and does not throw
+  assert.equal(hasSeenBattleTutorial(undefined), false);
+  assert.doesNotThrow(() => markBattleTutorialSeen(undefined));
 });
