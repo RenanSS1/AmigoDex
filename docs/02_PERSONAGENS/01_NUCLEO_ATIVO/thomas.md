@@ -11,7 +11,7 @@
 ## Personalidade & Arquétipo
 Direto, sem filtro e sempre pronto pra pedir *"bane esse mlk!"* pro admin do grupo. No *PokeIdle* roda *Infernape, Abomasnow, Cloyster* e *Venusaur*, checando o jogo religiosamente **3x ao dia (7h, 19h e 22h)** — mesmo sofrendo com a impressionante marca de **31 shinies vistos e 0 capturados**. Ainda tá devendo o Pix do *Palworld* pro Juka, é fã do *Dallas Cowboys*, treina de quarta a sábado e domina o papo de energia solar pela **Evosolar** (sempre reclamando da chuva e dos impostos). Pai coruja do **Bento** (já planejando o futuro jovem aprendiz na loja), torcedor "modinha realista" do Botafogo e fã de Clash e CS.
 
-## Status Base (Estágio 1 — Escala Hearthstone)
+## Status Base (Estágio 1 — Escala da Arena)
 - **Custo (Poder):** 3
 - **Ataque:** 2
 - **Vida:** 4

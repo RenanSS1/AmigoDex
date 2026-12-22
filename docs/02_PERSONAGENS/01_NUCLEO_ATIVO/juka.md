@@ -11,7 +11,7 @@
 ## Personalidade & Arquétipo
 Sócio-fundador da resenha e um dos maiores agitadores do *PalHeimMon*. Adora o estilo *"Jukas Mentality"*: eficiência pura, rush de XP e alergia a "dia de treino" (lutador). No *PokeIdle* roda main *Alakazam* + 2 alts em Outlands lvl 2000+, já comprou/vendeu *Smoochum/Jynx shiny* (2k) e *Abra/Kadabra/Alakazam shiny*, mas sofre com a maldição de **27+ shinies vistos e 0 capturados** (comemorou muito quando finalmente veio o *"Dia de Hospício"* psíquico!). Usa bot de mercado pra comprar comida de sacrifício, pagou o servidor do *Palworld* adiantado e tomou o calote amigável da galera, joga *Black Desert Online* (Zerk preto e vermelho) e *RAID Shadow Legends* (tirou o 1º mítico!). Treina só terça e quinta, joga junto com a esposa Bia (*trizmoon*), ama CS/FURIA, Flamengo e NFL no Maraca, e segue famoso pelos áudios/parabéns no grupo errado.
 
-## Status Base (Estágio 1 — Escala Hearthstone)
+## Status Base (Estágio 1 — Escala da Arena)
 - **Custo (Poder):** 3
 - **Ataque:** 3
 - **Vida:** 4

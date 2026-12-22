@@ -11,7 +11,7 @@
 ## Personalidade & Arquétipo
 Resumo curto da vibe da pessoa no grupo.
 
-## Status Base (Estágio 1 — Escala Hearthstone)
+## Status Base (Estágio 1 — Escala da Arena)
 - **Custo (Poder):** 0 *(calculado por `clamp(round((ATQ*1.0 + VIDA*0.75 + Peso)/2.5), 1, 6)`)*
 - **Ataque:** 0
 - **Vida:** 0

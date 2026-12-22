@@ -1,11 +1,11 @@
 import React from 'react';
 
-interface HextechCornerOrnamentsProps {
+interface CardCornerOrnamentsProps {
   color?: string;
   size?: number;
 }
 
-export const HextechCornerOrnaments: React.FC<HextechCornerOrnamentsProps> = ({
+export const CardCornerOrnaments: React.FC<CardCornerOrnamentsProps> = ({
   color = '#E5C16C',
   size = 15,
 }) => {

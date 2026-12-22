@@ -11,7 +11,7 @@
 ## Personalidade & Arquétipo
 Lenda discreta do grupo — aparece pouco, mas sempre é lembrado nas histórias antigas (vídeo do passinho com o Yago, aniversários e resenhas da época de ouro). Quando surge, manda uma figurinha ou um vídeo clássico nostálgico e já garante risada.
 
-## Status Base (Estágio 1 — Escala Hearthstone)
+## Status Base (Estágio 1 — Escala da Arena)
 - **Custo (Poder):** 1
 - **Ataque:** 2
 - **Vida:** 1

@@ -11,7 +11,7 @@
 ## Personalidade & Arquétipo
 O grande motor de conversa do *PalHeimMon* (#1 somando os dois grupos!). No *PokeIdle* opera **4 contas** (1 main + 3 alts com Gengar, Tyranitar, Lucario e Mr. Rime, usando *IdleDeck*), pegou 2 shinies (*Nincada* e *Spinarak*) + *Alakazam P5*, mas entrou para a história ao **vender o shiny Nincada por 300 gemas** sem querer tentando passar para a conta principal (*"presente pra comunidade"*). Fora da tela é o **"Marido Troféu / Rodrigo Hilbert"**: faz todas as tarefas da casa (montou cômoda, costurou pelúcia da cachorra), manda bem na cozinha e panificação (Airfryer nova, pão caseiro, rocambole, brownie, bolo de laranja, risoto, nhoque e curso de confeitaria), treina às 6h10 (creatina, whey e app *LiftOff*), joga *WoW Forever* (2h só pescando), curte PS4 desbloqueado, cria ideias de conteúdo no *DaVinci Resolve*, odeia gacha (*rolou casa comum*) e ainda é o "Chester de Lumiar" nas resenhas de rock e política.
 
-## Status Base (Estágio 1 — Escala Hearthstone)
+## Status Base (Estágio 1 — Escala da Arena)
 - **Custo (Poder):** 4
 - **Ataque:** 4
 - **Vida:** 5

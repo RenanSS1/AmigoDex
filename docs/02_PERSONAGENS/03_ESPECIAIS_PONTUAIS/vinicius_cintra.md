@@ -11,7 +11,7 @@
 ## Personalidade & Arquétipo
 O lendário pacificador que apareceu no ápice da maior treta do grupo mandando "Noites Traiçoeiras" (Padre Marcelo Horse) para declarar oficialmente a paz — "apelei pro bônus de buff clérigo". Também rendeu o meme clássico de morrer pra uma lagartixa no *Valheim* com 1 de HP depois de pegar fogo.
 
-## Status Base (Estágio 1 — Escala Hearthstone)
+## Status Base (Estágio 1 — Escala da Arena)
 - **Custo (Poder):** 2
 - **Ataque:** 1
 - **Vida:** 3

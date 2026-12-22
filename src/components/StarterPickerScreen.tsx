@@ -5,7 +5,7 @@ import { soundFx } from '../game/audio';
 import { getStarterEligibleCards } from '../game/onboarding';
 import type { CardDefinition } from '../game/types';
 import { ElementCrest } from './ElementBadge';
-import { HextechCard } from './HextechCard';
+import { AmigoCard } from './AmigoCard';
 
 interface StarterPickerScreenProps {
   catalog: CardDefinition[];
@@ -70,7 +70,7 @@ export const StarterPickerScreen: React.FC<StarterPickerScreenProps> = ({
               transition={{ delay: Math.min(idx * 0.025, 0.25), duration: 0.22 }}
               whileTap={{ scale: 0.97 }}
             >
-              <HextechCard
+              <AmigoCard
                 variant="showcase"
                 card={card}
                 dexNumber={idx + 1}
@@ -127,7 +127,7 @@ export const StarterPickerScreen: React.FC<StarterPickerScreenProps> = ({
                   animate={{ y: [0, -6, 0] }}
                   transition={{ duration: 3.4, repeat: Infinity, ease: 'easeInOut' }}
                 >
-                  <HextechCard
+                  <AmigoCard
                     card={selectedCard}
                     stage={1}
                     copies={1}

@@ -7,9 +7,9 @@ import { getScaledStats, toCompactAttack, toCompactHealth } from '../game/evolut
 import type { CardDefinition, EvolutionStage } from '../game/types';
 import { CardArtwork } from './CardArtwork';
 import { ElementIcon } from './ElementBadge';
-import { HextechCornerOrnaments } from './HextechCornerOrnaments';
+import { CardCornerOrnaments } from './CardCornerOrnaments';
 
-interface HextechCardProps {
+interface AmigoCardProps {
   card: CardDefinition;
   stage?: EvolutionStage;
   copies?: number;
@@ -18,6 +18,7 @@ interface HextechCardProps {
   locked?: boolean;
   compact?: boolean;
   variant?: 'full' | 'showcase';
+  dense?: boolean;
   dexNumber?: number;
   canEvolve?: boolean;
   onClick?: () => void;
@@ -61,11 +62,11 @@ export const EvolutionLevelPips: React.FC<{
   );
 };
 
-const RarityCrystalGem: React.FC<{ color: string; size?: 'sm' | 'md' }> = ({
+const RarityCrystalGem: React.FC<{ color: string; size?: 'xs' | 'sm' | 'md' }> = ({
   color,
   size = 'md',
 }) => {
-  const dim = size === 'sm' ? 'w-3.5 h-3.5' : 'w-4.5 h-4.5';
+  const dim = size === 'xs' ? 'w-2.5 h-2.5' : size === 'sm' ? 'w-3.5 h-3.5' : 'w-4.5 h-4.5';
   return (
     <span
       aria-hidden="true"
@@ -84,27 +85,28 @@ const RarityCrystalGem: React.FC<{ color: string; size?: 'sm' | 'md' }> = ({
   );
 };
 
-const AttackMedallion: React.FC<{ value: number; size?: 'sm' | 'md' }> = ({
+const AttackMedallion: React.FC<{ value: number; size?: 'xs' | 'sm' | 'md' }> = ({
   value,
   size = 'md',
 }) => {
+  const isXs = size === 'xs';
   const isSm = size === 'sm';
   return (
     <div
       aria-label={`Ataque ${value}`}
       className={`relative flex items-center justify-center rounded-full bg-gradient-to-b from-[#E5C16C] via-[#B7882A] to-[#6E4D12] border-2 border-[#FFF0C2] shadow-[0_4px_12px_rgba(0,0,0,0.85)] select-none ${
-        isSm ? 'w-8 h-8' : 'w-10 h-10 sm:w-11 sm:h-11'
+        isXs ? 'w-5.5 h-5.5 border-[1.5px]' : isSm ? 'w-8 h-8' : 'w-10 h-10 sm:w-11 sm:h-11'
       }`}
     >
       <Sword
         aria-hidden="true"
         className={`absolute -top-1.5 -left-1 text-[#FFF0C2] drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] ${
-          isSm ? 'w-3 h-3' : 'w-3.5 h-3.5'
+          isXs ? 'w-2.5 h-2.5' : isSm ? 'w-3 h-3' : 'w-3.5 h-3.5'
         }`}
       />
       <span
         className={`font-mono-num font-extrabold text-[#FFFDF5] leading-none drop-shadow-[0_1.5px_2px_rgba(0,0,0,0.95)] ${
-          isSm ? 'text-sm' : 'text-base sm:text-lg'
+          isXs ? 'text-[10px]' : isSm ? 'text-sm' : 'text-base sm:text-lg'
         }`}
       >
         {value}
@@ -113,17 +115,18 @@ const AttackMedallion: React.FC<{ value: number; size?: 'sm' | 'md' }> = ({
   );
 };
 
-const HealthMedallion: React.FC<{ value: number; size?: 'sm' | 'md' }> = ({
+const HealthMedallion: React.FC<{ value: number; size?: 'xs' | 'sm' | 'md' }> = ({
   value,
   size = 'md',
 }) => {
+  const isXs = size === 'xs';
   const isSm = size === 'sm';
   const gradId = useId();
   return (
     <div
       aria-label={`Vida ${value}`}
       className={`relative flex items-center justify-center select-none ${
-        isSm ? 'w-8 h-9' : 'w-10 h-11 sm:w-11 sm:h-12'
+        isXs ? 'w-5.5 h-6.5' : isSm ? 'w-8 h-9' : 'w-10 h-11 sm:w-11 sm:h-12'
       }`}
     >
       <svg
@@ -154,8 +157,8 @@ const HealthMedallion: React.FC<{ value: number; size?: 'sm' | 'md' }> = ({
         />
       </svg>
       <span
-        className={`relative z-10 font-mono-num font-extrabold text-white leading-none pt-1.5 drop-shadow-[0_1.5px_2px_rgba(0,0,0,0.95)] ${
-          isSm ? 'text-sm' : 'text-base sm:text-lg'
+        className={`relative z-10 font-mono-num font-extrabold text-white leading-none drop-shadow-[0_1.5px_2px_rgba(0,0,0,0.95)] ${
+          isXs ? 'text-[10px] pt-1' : isSm ? 'text-sm pt-1.5' : 'text-base sm:text-lg pt-1.5'
         }`}
       >
         {value}
@@ -166,16 +169,17 @@ const HealthMedallion: React.FC<{ value: number; size?: 'sm' | 'md' }> = ({
 
 const CostCrystalHexagon: React.FC<{
   value: number;
-  size?: 'sm' | 'md';
+  size?: 'xs' | 'sm' | 'md';
   locked?: boolean;
 }> = ({ value, size = 'md', locked = false }) => {
+  const isXs = size === 'xs';
   const isSm = size === 'sm';
   const gradId = useId();
   return (
     <div
       aria-label={`Custo ${value}`}
       className={`relative flex items-center justify-center select-none ${
-        isSm ? 'w-7 h-8' : 'w-9 h-10 sm:w-10 sm:h-11'
+        isXs ? 'w-5 h-6' : isSm ? 'w-7 h-8' : 'w-9 h-10 sm:w-10 sm:h-11'
       } ${locked ? 'opacity-45 grayscale' : ''}`}
     >
       <svg
@@ -204,7 +208,7 @@ const CostCrystalHexagon: React.FC<{
       </svg>
       <span
         className={`relative z-10 font-mono-num font-extrabold text-white leading-none drop-shadow-[0_1.5px_2px_rgba(0,0,0,0.95)] ${
-          isSm ? 'text-xs' : 'text-sm sm:text-base'
+          isXs ? 'text-[10px]' : isSm ? 'text-xs' : 'text-sm sm:text-base'
         }`}
       >
         {value}
@@ -213,7 +217,7 @@ const CostCrystalHexagon: React.FC<{
   );
 };
 
-export const HextechCard: React.FC<HextechCardProps> = ({
+export const AmigoCard: React.FC<AmigoCardProps> = ({
   card,
   stage = 1,
   copies = 0,
@@ -222,6 +226,7 @@ export const HextechCard: React.FC<HextechCardProps> = ({
   locked = false,
   compact = false,
   variant = 'full',
+  dense = false,
   dexNumber,
   canEvolve = false,
   onClick,
@@ -234,6 +239,7 @@ export const HextechCard: React.FC<HextechCardProps> = ({
   const [tilt, setTilt] = useState<CardTiltState>(NEUTRAL_CARD_TILT);
 
   const isShowcase = variant === 'showcase';
+  const isAccessory = card.cardKind === 'acessorio';
   const isHolo =
     !locked &&
     (card.rarity === 'rara' ||
@@ -338,7 +344,7 @@ export const HextechCard: React.FC<HextechCardProps> = ({
     typeof dexNumber === 'number' ? `#${String(dexNumber).padStart(2, '0')}` : undefined;
 
   const Tag = onClick ? 'button' : 'div';
-  const medallionSize = isShowcase || compact ? 'sm' : 'md';
+  const medallionSize = dense ? 'xs' : isShowcase || compact ? 'sm' : 'md';
   const medallionDepth = canTiltSurface ? (isShowcase || compact ? 'translateZ(16px)' : 'translateZ(26px)') : undefined;
 
   return (
@@ -346,9 +352,9 @@ export const HextechCard: React.FC<HextechCardProps> = ({
       type={onClick ? 'button' : undefined}
       onClick={onClick}
       aria-label={`${card.name} — ${card.subtitle}${locked ? ' (Não obtida)' : ''}`}
-      className={`group relative block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5C16C] rounded-xl pt-2 pb-2 ${
-        onClick ? 'cursor-pointer' : ''
-      }`}
+      className={`group relative isolate block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5C16C] rounded-xl ${
+        dense ? 'pt-1.5 pb-1.5' : 'pt-2 pb-2'
+      } ${onClick ? 'cursor-pointer' : ''}`}
     >
       <div
         ref={cardRef}
@@ -383,7 +389,7 @@ export const HextechCard: React.FC<HextechCardProps> = ({
           touchTilt ? 'cursor-grab active:cursor-grabbing' : ''
         }`}
       >
-        {/* Outer Continuous Hextech Brass / Evolution Frame */}
+        {/* Outer Continuous Brass / Evolution Frame */}
         <div
           className="absolute inset-0 rounded-xl"
           style={{
@@ -427,9 +433,9 @@ export const HextechCard: React.FC<HextechCardProps> = ({
           />
         )}
 
-        {/* Level 2+: Ornamental Hextech corner brackets (Level 1 stays clean) */}
+        {/* Level 2+: Ornamental corner brackets (Level 1 stays clean) */}
         {!locked && stage >= 2 && (
-          <HextechCornerOrnaments
+          <CardCornerOrnaments
             color={isGoldenStage ? '#FFF3C4' : isLevel3 ? '#F6E2A5' : '#E5C16C'}
             size={isShowcase || compact ? (stage >= 3 ? 12 : 10) : stage >= 3 ? 16 : 13}
           />
@@ -461,17 +467,23 @@ export const HextechCard: React.FC<HextechCardProps> = ({
         <div className="relative h-full w-full rounded-[10.5px] bg-[#080B18] overflow-hidden flex flex-col">
           {/* Slim Top Strip OUTSIDE the Main Illustration (padded left for Cost crystal) */}
           <div
-            className={`relative z-10 flex items-center justify-between gap-1.5 pr-2.5 py-1.5 bg-[#0A0E20] border-b border-[#C89B3C]/25 ${
-              isShowcase || compact ? 'pl-7' : 'pl-9'
+            className={`relative z-10 flex items-center justify-between gap-1 bg-[#0A0E20] border-b border-[#C89B3C]/25 ${
+              dense
+                ? 'pl-4.5 pr-1 py-1'
+                : isShowcase || compact
+                ? 'pl-7 pr-2.5 py-1.5'
+                : 'pl-9 pr-2.5 py-1.5'
             }`}
           >
             {locked ? (
-              <span className="font-mono-num text-[10px] font-semibold text-slate-500">
+              <span className={`font-mono-num font-semibold text-slate-500 truncate ${dense ? 'text-[8px]' : 'text-[10px]'}`}>
                 {formattedDex ?? rarityMeta.label.toUpperCase()}
               </span>
             ) : (
               <span
-                className={`font-bold tracking-wider uppercase truncate ${isShowcase ? 'text-[9px]' : 'text-[10px]'}`}
+                className={`font-bold tracking-wider uppercase truncate ${
+                  dense ? 'text-[7px] tracking-normal' : isShowcase ? 'text-[9px]' : 'text-[10px]'
+                }`}
                 style={{ color: rarityMeta.textHex }}
               >
                 {rarityMeta.label}
@@ -483,14 +495,14 @@ export const HextechCard: React.FC<HextechCardProps> = ({
                 title={primaryMeta.label}
                 aria-label={`Tipo ${primaryMeta.label}`}
                 className={`rounded-md flex items-center justify-center border ${
-                  isShowcase ? 'w-4.5 h-4.5' : 'w-5 h-5'
+                  dense ? 'w-3.5 h-3.5' : isShowcase ? 'w-4.5 h-4.5' : 'w-5 h-5'
                 } ${locked ? 'opacity-35 grayscale' : ''}`}
                 style={{
                   backgroundColor: 'rgba(7, 9, 19, 0.85)',
                   borderColor: primaryMeta.borderTint,
                 }}
               >
-                <ElementIcon type={card.primaryType} className="w-2.5 h-2.5" />
+                <ElementIcon type={card.primaryType} className={dense ? 'w-2 h-2' : 'w-2.5 h-2.5'} />
               </span>
             </div>
           </div>
@@ -535,6 +547,24 @@ export const HextechCard: React.FC<HextechCardProps> = ({
               </div>
             )}
 
+            {/* Discreet Accessory Seal (keeps top strip strictly for rarity) */}
+            {isAccessory && (
+              <div className="pointer-events-none absolute bottom-1.5 inset-x-0 flex justify-center z-20">
+                <span
+                  data-testid="accessory-badge"
+                  className={`rounded-full px-2 py-0.5 font-bold tracking-widest uppercase border shadow-md backdrop-blur-xs ${
+                    isShowcase || compact ? 'text-[8px]' : 'text-[9px]'
+                  } ${
+                    locked
+                      ? 'bg-[#090D1D]/85 border-slate-600/70 text-slate-400'
+                      : 'bg-[#081226]/92 border-sky-300/70 text-sky-200 shadow-[0_0_10px_rgba(56,189,248,0.35)]'
+                  }`}
+                >
+                  ACESSÓRIO
+                </span>
+              </div>
+            )}
+
             {/* Locked Center Silhouette Lock */}
             {locked && (
               <div className="absolute inset-0 flex items-center justify-center z-10 pointer-events-none">
@@ -545,21 +575,25 @@ export const HextechCard: React.FC<HextechCardProps> = ({
             )}
           </div>
 
-          {/* Central Hearthstone-style Name Banner */}
+          {/* Central Arena-style Name Banner */}
           <div
             className={`relative z-10 border-t border-[#C89B3C]/55 bg-gradient-to-b from-[#131932] to-[#080B18] ${
-              isShowcase ? 'px-6 py-2' : 'px-8 pt-2 pb-3'
+              dense ? 'px-3.5 py-1' : isShowcase ? 'px-6 py-2' : 'px-8 pt-2 pb-3'
             }`}
           >
             {locked ? (
-              <p className="font-display text-xs sm:text-sm font-semibold text-slate-400 truncate text-center">
+              <p
+                className={`font-display font-semibold text-slate-400 truncate text-center ${
+                  dense ? 'text-[9px]' : 'text-xs sm:text-sm'
+                }`}
+              >
                 {formattedDex ? `${formattedDex} · ${card.name}` : card.name}
               </p>
             ) : (
               <>
                 <h3
                   className={`font-display font-bold text-[#F6E2A5] truncate text-center ${
-                    isShowcase ? 'text-xs sm:text-sm' : 'text-sm sm:text-base'
+                    dense ? 'text-[9.5px]' : isShowcase ? 'text-xs sm:text-sm' : 'text-sm sm:text-base'
                   }`}
                 >
                   {card.name}
@@ -569,7 +603,7 @@ export const HextechCard: React.FC<HextechCardProps> = ({
                     {card.subtitle}
                   </p>
                 )}
-                {stage >= 2 && (
+                {stage >= 2 && !dense && (
                   <div className="flex justify-center mt-1">
                     <EvolutionLevelPips
                       stage={stage}
@@ -618,7 +652,7 @@ export const HextechCard: React.FC<HextechCardProps> = ({
           )}
         </div>
 
-        {/* Top-Left Blue Hextech Cost Hexagon Crystal */}
+        {/* Top-Left Blue Power Cost Hexagon Crystal */}
         <div
           className="pointer-events-none absolute -top-2 -left-1.5 z-30"
           style={{ transform: medallionDepth }}
@@ -638,13 +672,13 @@ export const HextechCard: React.FC<HextechCardProps> = ({
           >
             <RarityCrystalGem
               color={rarityMeta.borderHex}
-              size={isShowcase || compact ? 'sm' : 'md'}
+              size={dense ? 'xs' : isShowcase || compact ? 'sm' : 'md'}
             />
           </div>
         )}
 
-        {/* Bottom-Left Attack Medallion & Bottom-Right Life Medallion with 3D depth relief */}
-        {!locked && (
+        {/* Bottom-Left Attack Medallion & Bottom-Right Life Medallion with 3D depth relief (hidden for accessories) */}
+        {!locked && !isAccessory && (
           <>
             <div
               className="pointer-events-none absolute -bottom-2 -left-1.5 z-30"

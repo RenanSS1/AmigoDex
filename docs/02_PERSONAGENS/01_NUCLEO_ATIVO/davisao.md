@@ -11,7 +11,7 @@
 ## Personalidade & Arquétipo
 O educado e reflexivo *"Bom dia, família 🌹"* que solta PDF de economia, cita Clóvis de Barros Filho, discute geopolítica, *Kubernetes* e visão computacional com tranquilidade. No *PokeIdle* teve sorte absurda onde outros choram: capturou **Shiny Feebas** (agora *Milotic*!) + **2 P5s** e usa a extensão `/hunt`. No *Ragnarok Origin Classic* transforma hobby em renda extra (**~R$ 100/semana** vendendo anéis e fragmentos pra gringos!). Vive no corre pesado de pós-graduação em sistemas embarcados automotivos (3h de sono, café solúvel e placas na bancada com garrafinha d'água perigosamente perto), acompanha CBLoL e sempre relembra clássicos como o meme de *quit* por causa do *Galleon* em *Summoners War*.
 
-## Status Base (Estágio 1 — Escala Hearthstone)
+## Status Base (Estágio 1 — Escala da Arena)
 - **Custo (Poder):** 2
 - **Ataque:** 2
 - **Vida:** 3

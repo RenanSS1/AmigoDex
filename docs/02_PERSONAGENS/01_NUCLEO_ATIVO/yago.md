@@ -11,7 +11,7 @@
 ## Personalidade & Arquétipo
 O "General / Ditador" que **criou o grupo *PalHeimMon*** (*"eu criei"*) e exerce o temido botão de remover (kicking Renan e MatheuX só pelo caos). No *PokeIdle* joga de *Charizard* + alts — incluindo a lendária **`ValdoJr`** (em homenagem ao pai Valdo, que ficou interessado no jogo) — rolou **casa incomum**, mas carrega a zica de **12+ shinies vistos e 0 capturados** além das quedas de energia da **Enel** destruindo o XP. Na academia faz **3x12 + 30 min de esteira** sem suplemento (*"apenas manual"*: Minoxidil, biotina e queratina). Nostálgico de *DMO*, remake de *Ocarina of Time* e *Valheim* (era "Yaguinho"), protagonista das sagas *"telhado / antena / caixa de gordura"* com o pai Valdo e veterano da época de turno da noite comendo paçoca na loja. Além das piadas clássicas de *Escort 96*, *motor do portão* e *tela do Legion*, é quem move o grupo com links, figurinhas e o sonho do churrasco presencial.
 
-## Status Base (Estágio 1 — Escala Hearthstone)
+## Status Base (Estágio 1 — Escala da Arena)
 - **Custo (Poder):** 5
 - **Ataque:** 5
 - **Vida:** 6

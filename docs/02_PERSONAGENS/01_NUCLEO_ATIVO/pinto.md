@@ -11,7 +11,7 @@
 ## Personalidade & Arquétipo
 Médico, rei do truco, anfitrião do churrasco e fã de ficar neutro nas tretas políticas ("tô do lado da briga"). Sempre chama pra jogar LoL/CS ("alguém joga uminha?"), agora até no Mac, e está no projeto fitness/academia (virando meme do #diadetreino). Também é o mais tranquilo quando rola briga — exceto se alguém falar da sua correntinha roubada.
 
-## Status Base (Estágio 1 — Escala Hearthstone)
+## Status Base (Estágio 1 — Escala da Arena)
 - **Custo (Poder):** 3
 - **Ataque:** 2
 - **Vida:** 5

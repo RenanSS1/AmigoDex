@@ -1,3 +1,4 @@
+import { AMIZADE_CARD_ID } from './cards';
 import { getMaxEligibleStage } from './evolution';
 import type { CardDefinition, PackPullItem, Rarity, UserCardState } from './types';
 
@@ -10,8 +11,8 @@ export const RARITY_WEIGHTS: Record<Rarity, number> = {
 };
 
 export function getPackEligiblePool(catalog: CardDefinition[]): CardDefinition[] {
-  // Regra crítica: cartas promo e míticas exclusivas NUNCA caem em pacotes diários!
-  return catalog.filter((card) => !card.isPromo && card.rarity !== 'mitica');
+  // Regra crítica: cartas promo, míticas exclusivas e pityOnly NUNCA caem no sorteio aleatório!
+  return catalog.filter((card) => !card.isPromo && card.rarity !== 'mitica' && !card.pityOnly);
 }
 
 function pickWeightedCard(
@@ -62,14 +63,20 @@ export function generateBoosterPack(
   chosen.push(pickWeightedCard(pool, ['comum', 'incomum', 'rara', 'epica'], rng));
   // Slot 3: Garantia mínima Incomum+
   chosen.push(pickWeightedCard(pool, ['incomum', 'rara', 'epica'], rng));
-  // Slot 4: Slot nobre (ou Pity garantido Rara+)
-  chosen.push(
-    pickWeightedCard(
-      pool,
-      mustGuaranteeRare ? ['rara', 'epica'] : ['incomum', 'rara', 'epica'],
-      rng
-    )
-  );
+  // Slot 4: Slot nobre (ou Pity garantido Rara+; 1x por conta entrega Amizade)
+  const ownsAmizade = (currentInventory[AMIZADE_CARD_ID]?.copies ?? 0) > 0;
+  const amizadeCard = catalog.find((c) => c.id === AMIZADE_CARD_ID);
+  if (mustGuaranteeRare && !ownsAmizade && amizadeCard) {
+    chosen.push(amizadeCard);
+  } else {
+    chosen.push(
+      pickWeightedCard(
+        pool,
+        mustGuaranteeRare ? ['rara', 'epica'] : ['incomum', 'rara', 'epica'],
+        rng
+      )
+    );
+  }
 
   const runningCounts: Record<string, number> = {};
   const runningStages: Record<string, 1 | 2 | 3 | 4> = {};

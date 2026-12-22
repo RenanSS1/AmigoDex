@@ -130,7 +130,7 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
       passiveTier,
       cost: Math.min(6, Math.max(1, cost)),
       hasTaunt: primaryType === 'tanque',
-      passiveName: passiveName.trim() || 'Vontade Hextech',
+      passiveName: passiveName.trim() || 'Vontade da Arena',
       passiveDesc: passiveDesc.trim() || 'Habilidade customizada cadastrada via painel /admin.',
       moves: [
         {

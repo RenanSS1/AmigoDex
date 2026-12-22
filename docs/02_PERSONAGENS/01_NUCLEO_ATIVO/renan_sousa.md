@@ -11,7 +11,7 @@
 ## Personalidade & Arquétipo
 O cara das figurinhas mais polêmicas, dos baits rápidos e do lendário espírito **anti-yaguismo** (vive sendo banido e readicionado pelo Yago só na zoeira). No *PokeIdle* ficou conhecido como **`Regenego`** (fusão com *Regieleki*), joga usando pokébola normal (*"é bug!"*) e torce ardentemente por **"dia de veneno"** ou **"dia de treino"** só pra ver os amigos tiltarem. No *Palworld* aderiu ao auto-Pix (*"sofrer parcelado"*), no *Valheim* construiu vila com estátua protetora (**"abapiroll"**) e segue pagando o boleto de energia com tranquilidade. Referência do grupo em IA (capaz de tiltar feio quando ela erra um cálculo simples na obra/parede), nostálgico dos anos 2000 (*Amy Lee* e *"Ash do velho testamento"*) e o cérebro por trás do **AmigoDex**.
 
-## Status Base (Estágio 1 — Escala Hearthstone)
+## Status Base (Estágio 1 — Escala da Arena)
 - **Custo (Poder):** 1
 - **Ataque:** 1
 - **Vida:** 2

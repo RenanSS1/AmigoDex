@@ -11,7 +11,7 @@
 ## Personalidade & Arquétipo
 O motor de resenha e debate dos dois grupos (#2 geral!). Mistura análises financeiras/econômicas bem articuladas com humor ácido, provocações cirúrgicas e tilt rápido. Começou tarde no *PokeIdle* (*Charmander/Charizard*, lvl ~570 e **0 shinies vistos**), sempre ameaçando dar cash em 2k gemas, e embarcou no *Ragnarok Classic Idle* como **`sukkmuch`** (Knight) carregando a lendária fama de **"Baleia de Ragnarok"** (*"one time fee 10k em ROO"*). Profissionalmente circula entre **Jericoacoara (Ceará)** e viagens a **Paris** bancadas pela firma. Adora criar **montagens de troca de rosto com IA** (*"Hyactor"*, *"Revictor"*, *"Vicvaldo"*, *"Davictor"*), corneta NFL (49ers / Chiefs / Dallas) e se recusa terminantemente a pagar a conta anual do *Palworld* (*"me recuso"*).
 
-## Status Base (Estágio 1 — Escala Hearthstone)
+## Status Base (Estágio 1 — Escala da Arena)
 - **Custo (Poder):** 4
 - **Ataque:** 4
 - **Vida:** 5

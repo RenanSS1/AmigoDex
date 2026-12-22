@@ -16,7 +16,7 @@ export default defineConfig(() => {
           id: '/',
           name: 'AmigoDex — PalHeimMon (Temporada 1)',
           short_name: 'AmigoDex',
-          description: 'Card game colecionável Hextech-TCG da Temporada 1: PalHeimMon — Os Arautos da Discórdia Quântica.',
+          description: 'Card game colecionável AmigoDex da Temporada 1: PalHeimMon — Os Arautos da Discórdia Quântica.',
           theme_color: '#070913',
           background_color: '#070913',
           display: 'standalone',

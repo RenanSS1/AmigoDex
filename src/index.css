@@ -40,7 +40,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Hextech Holofoil Shimmer */
+/* AmigoDex Holofoil Shimmer */
 @keyframes hex-foil-shift {
   0% {
     background-position: 0% 50%;
@@ -228,10 +228,24 @@
   .evo-shockwave-ring,
   .evo-flash-overlay,
   .arena-hit-shake,
+  .arena-soft-shake,
   .arena-card-flash,
   .arena-shield-break,
-  .arena-passive-aura {
+  .arena-kill-burst,
+  .arena-passive-aura,
+  .arena-self-channel,
+  .pack-tension-shake,
+  .pack-seam-shimmer,
+  .pack-hint-pulse,
+  .pack-shockwave-ring,
+  .hero-hp-wave-front,
+  .hero-hp-wave-back,
+  .arena-direct-target-pulse,
+  .arena-direct-target-gold-pulse {
     animation: none !important;
+  }
+  .hero-hp-liquid-level {
+    transition-duration: 120ms !important;
   }
 }
 
@@ -243,8 +257,8 @@
   display: none;
 }
 
-/* === Arena Hextech Board Background (Lightweight CSS/SVG) === */
-.arena-hextech-bg {
+/* === Arena Board Background (Lightweight CSS/SVG) === */
+.arena-board-bg {
   background-color: #060914;
   background-image:
     radial-gradient(ellipse 85% 58% at 50% 46%, rgba(30, 58, 118, 0.28) 0%, rgba(12, 20, 44, 0.22) 48%, rgba(4, 6, 14, 0.92) 100%),
@@ -256,7 +270,7 @@
   background-position: center;
 }
 
-.arena-hextech-vignette {
+.arena-board-vignette {
   background: radial-gradient(
     ellipse 78% 72% at 50% 46%,
     transparent 45%,
@@ -268,41 +282,411 @@
 /* === Arena Combat & Passive Game Feel (GPU transform/opacity only) === */
 @keyframes arena-shake {
   0%, 100% { transform: translate3d(0, 0, 0); }
-  20% { transform: translate3d(-3px, 1px, 0); }
-  40% { transform: translate3d(3px, -1px, 0); }
-  60% { transform: translate3d(-2px, 1px, 0); }
+  20% { transform: translate3d(-4px, 1.5px, 0); }
+  40% { transform: translate3d(4px, -1.5px, 0); }
+  60% { transform: translate3d(-2.5px, 1px, 0); }
   80% { transform: translate3d(2px, 0, 0); }
 }
 
 .arena-hit-shake {
-  animation: arena-shake 220ms ease-out;
+  animation: arena-shake 280ms ease-out;
+}
+
+@keyframes arena-soft-shake {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  28% { transform: translate3d(-1.5px, -2px, 0) scale(1.045); }
+  58% { transform: translate3d(1.5px, -1px, 0) scale(1.02); }
+  82% { transform: translate3d(-1px, 0, 0) scale(1.01); }
+}
+
+.arena-soft-shake {
+  animation: arena-soft-shake 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes arena-flash-pop {
-  0% { opacity: 0.9; transform: scale(0.85); }
-  100% { opacity: 0; transform: scale(1.25); }
+  0% { opacity: 0.96; transform: scale(0.75); }
+  45% { opacity: 0.72; transform: scale(1.18); }
+  100% { opacity: 0; transform: scale(1.42); }
 }
 
 .arena-card-flash {
-  animation: arena-flash-pop 240ms ease-out forwards;
+  animation: arena-flash-pop 340ms ease-out forwards;
 }
 
 @keyframes arena-shield-shatter {
-  0% { opacity: 0.95; transform: scale(0.75); }
-  55% { opacity: 0.8; transform: scale(1.28); }
-  100% { opacity: 0; transform: scale(1.65); }
+  0% { opacity: 0.98; transform: scale(0.72); }
+  50% { opacity: 0.85; transform: scale(1.32); }
+  100% { opacity: 0; transform: scale(1.78); }
 }
 
 .arena-shield-break {
-  animation: arena-shield-shatter 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: arena-shield-shatter 380ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes arena-kill-shockwave {
+  0% { opacity: 0.95; transform: scale(0.65); }
+  55% { opacity: 0.78; transform: scale(1.4); }
+  100% { opacity: 0; transform: scale(1.9); }
+}
+
+.arena-kill-burst {
+  animation: arena-kill-shockwave 380ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @keyframes arena-passive-pulse {
-  0% { opacity: 0.25; transform: scale(0.95); }
-  45% { opacity: 0.95; transform: scale(1.06); }
-  100% { opacity: 0.35; transform: scale(1.01); }
+  0% { opacity: 0.45; transform: scale(0.96); }
+  50% { opacity: 1; transform: scale(1.06); }
+  100% { opacity: 0.52; transform: scale(1.0); }
 }
 
 .arena-passive-aura {
-  animation: arena-passive-pulse 360ms ease-out;
+  animation: arena-passive-pulse 450ms ease-in-out infinite;
+}
+
+@keyframes arena-self-channel {
+  0% { opacity: 0.95; transform: scale(1.45); }
+  65% { opacity: 0.85; transform: scale(0.88); }
+  100% { opacity: 0; transform: scale(1.12); }
+}
+
+.arena-self-channel {
+  animation: arena-self-channel 350ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* === Pack Opening & Reveal (Hextech-TCG, GPU transform/opacity only) === */
+@keyframes pack-tension-shake {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  15% { transform: translate3d(-2px, 1px, 0) rotate(-0.6deg); }
+  30% { transform: translate3d(2.5px, -1px, 0) rotate(0.7deg); }
+  45% { transform: translate3d(-2.5px, -0.5px, 0) rotate(-0.8deg); }
+  60% { transform: translate3d(2px, 1px, 0) rotate(0.5deg); }
+  75% { transform: translate3d(-1.5px, 0.5px, 0) rotate(-0.4deg); }
+  90% { transform: translate3d(1.5px, -0.5px, 0) rotate(0.3deg); }
+}
+
+.pack-tension-shake {
+  animation: pack-tension-shake 220ms linear infinite;
+}
+
+@keyframes pack-seam-shimmer {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+
+.pack-seam-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    rgba(200, 155, 60, 0.25) 0%,
+    rgba(246, 226, 165, 0.95) 28%,
+    rgba(56, 189, 248, 0.95) 55%,
+    rgba(246, 226, 165, 0.85) 80%,
+    rgba(200, 155, 60, 0.25) 100%
+  );
+  background-size: 200% 100%;
+  animation: pack-seam-shimmer 1.8s linear infinite;
+}
+
+@keyframes pack-hint-pulse {
+  0%, 100% { opacity: 0.48; transform: translateY(0); }
+  50% { opacity: 0.96; transform: translateY(-2px); }
+}
+
+.pack-hint-pulse {
+  animation: pack-hint-pulse 2s ease-in-out infinite;
+}
+
+@keyframes pack-shockwave-ring {
+  0% { opacity: 0.92; transform: scale(0.35); }
+  65% { opacity: 0.55; }
+  100% { opacity: 0; transform: scale(2.4); }
+}
+
+.pack-shockwave-ring {
+  animation: pack-shockwave-ring 620ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* === Hero HP Gemstone Liquid & Direct Attack Feedback === */
+.hero-hp-liquid-level {
+  transition: transform 500ms ease-out;
+  will-change: transform;
+}
+
+@keyframes hero-hp-wave-drift {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(44px);
+  }
+}
+
+.hero-hp-wave-front {
+  animation: hero-hp-wave-drift 3.8s linear infinite;
+  will-change: transform;
+}
+
+.hero-hp-wave-back {
+  animation: hero-hp-wave-drift 5.4s linear infinite reverse;
+  will-change: transform;
+}
+
+@keyframes arena-direct-target-pulse {
+  0%, 100% {
+    box-shadow:
+      inset 0 0 22px rgba(244, 63, 94, 0.16),
+      0 0 12px rgba(244, 63, 94, 0.24);
+  }
+  50% {
+    box-shadow:
+      inset 0 0 34px rgba(244, 63, 94, 0.3),
+      0 0 22px rgba(244, 63, 94, 0.45);
+  }
+}
+
+.arena-direct-target-pulse {
+  animation: arena-direct-target-pulse 1.4s ease-in-out infinite;
+}
+
+/* === Arena HUD Anchored Chamfered Metallic Plates & Field Frames === */
+.arena-clip-chamfer-sm {
+  clip-path: polygon(
+    5px 0,
+    calc(100% - 5px) 0,
+    100% 5px,
+    100% calc(100% - 5px),
+    calc(100% - 5px) 100%,
+    5px 100%,
+    0 calc(100% - 5px),
+    0 5px
+  );
+}
+
+.arena-clip-chamfer-md {
+  clip-path: polygon(
+    7px 0,
+    calc(100% - 7px) 0,
+    100% 7px,
+    100% calc(100% - 7px),
+    calc(100% - 7px) 100%,
+    7px 100%,
+    0 calc(100% - 7px),
+    0 7px
+  );
+}
+
+.arena-clip-left-wing {
+  clip-path: polygon(
+    6px 0,
+    calc(100% - 7px) 0,
+    100% 7px,
+    100% calc(100% - 11px),
+    calc(100% - 11px) 100%,
+    6px 100%,
+    0 calc(100% - 6px),
+    0 6px
+  );
+}
+
+.arena-clip-right-dock {
+  clip-path: polygon(
+    10px 0,
+    100% 0,
+    100% 100%,
+    6px 100%,
+    0 calc(100% - 6px),
+    0 10px
+  );
+}
+
+.arena-clip-left-dock {
+  clip-path: polygon(
+    0 0,
+    calc(100% - 7px) 0,
+    100% 7px,
+    100% calc(100% - 11px),
+    calc(100% - 11px) 100%,
+    0 100%
+  );
+}
+
+.arena-plate-shadow {
+  filter: drop-shadow(0 4px 10px rgba(2, 5, 14, 0.72));
+}
+
+.arena-plate-frame {
+  padding: 1.5px;
+  background: linear-gradient(
+    135deg,
+    rgba(246, 226, 165, 0.92) 0%,
+    rgba(200, 155, 60, 0.85) 34%,
+    rgba(138, 86, 32, 0.84) 68%,
+    rgba(229, 193, 108, 0.92) 100%
+  );
+}
+
+.arena-plate-frame-subtle {
+  padding: 1px;
+  background: linear-gradient(
+    135deg,
+    rgba(246, 226, 165, 0.78) 0%,
+    rgba(200, 155, 60, 0.68) 42%,
+    rgba(138, 86, 32, 0.66) 76%,
+    rgba(229, 193, 108, 0.78) 100%
+  );
+}
+
+.arena-plate-frame-gold {
+  padding: 1.5px;
+  background: linear-gradient(
+    135deg,
+    #fff7d6 0%,
+    #f6e2a5 38%,
+    #c89b3c 72%,
+    #fff2c4 100%
+  );
+}
+
+.arena-plate-frame-rose {
+  padding: 1px;
+  background: linear-gradient(
+    135deg,
+    rgba(253, 164, 175, 0.92) 0%,
+    rgba(225, 29, 72, 0.88) 55%,
+    rgba(251, 113, 133, 0.92) 100%
+  );
+}
+
+.arena-plate-frame-emerald {
+  padding: 1px;
+  background: linear-gradient(
+    135deg,
+    rgba(167, 243, 208, 0.9) 0%,
+    rgba(16, 185, 129, 0.85) 55%,
+    rgba(110, 231, 183, 0.9) 100%
+  );
+}
+
+.arena-plate-frame-cyan {
+  padding: 1px;
+  background: linear-gradient(
+    135deg,
+    rgba(186, 230, 253, 0.92) 0%,
+    rgba(56, 189, 248, 0.85) 55%,
+    rgba(246, 226, 165, 0.85) 100%
+  );
+}
+
+.arena-plate-surface {
+  background: linear-gradient(
+    180deg,
+    rgba(20, 31, 64, 0.92) 0%,
+    rgba(11, 18, 40, 0.95) 54%,
+    rgba(7, 11, 25, 0.97) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(246, 226, 165, 0.2),
+    inset 0 -1px 0 rgba(3, 6, 16, 0.78);
+}
+
+.arena-plate-surface-deep {
+  background: linear-gradient(
+    180deg,
+    rgba(15, 24, 52, 0.95) 0%,
+    rgba(8, 13, 30, 0.98) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(246, 226, 165, 0.16),
+    inset 0 2px 6px rgba(2, 4, 12, 0.58);
+}
+
+.arena-plate-surface-gold {
+  background: linear-gradient(
+    180deg,
+    #fff1c2 0%,
+    #e5c16c 52%,
+    #c48e32 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 252, 236, 0.85),
+    inset 0 -1px 0 rgba(92, 55, 20, 0.55);
+}
+
+.arena-plate-surface-rose {
+  background: linear-gradient(
+    180deg,
+    rgba(88, 12, 32, 0.96) 0%,
+    rgba(46, 6, 18, 0.98) 100%
+  );
+}
+
+.arena-plate-surface-emerald {
+  background: linear-gradient(
+    180deg,
+    rgba(8, 56, 40, 0.96) 0%,
+    rgba(5, 32, 24, 0.98) 100%
+  );
+}
+
+.arena-plate-surface-cyan {
+  background: linear-gradient(
+    180deg,
+    rgba(12, 36, 66, 0.96) 0%,
+    rgba(7, 19, 38, 0.98) 100%
+  );
+}
+
+.arena-metallic-rail {
+  background: linear-gradient(
+    90deg,
+    rgba(138, 86, 32, 0.38) 0%,
+    rgba(200, 155, 60, 0.85) 22%,
+    rgba(246, 226, 165, 0.94) 50%,
+    rgba(200, 155, 60, 0.85) 78%,
+    rgba(138, 86, 32, 0.38) 100%
+  );
+}
+
+.arena-center-track {
+  background: linear-gradient(
+    180deg,
+    rgba(229, 193, 108, 0.88) 0%,
+    rgba(120, 76, 28, 0.85) 18%,
+    rgba(10, 16, 36, 0.95) 22%,
+    rgba(14, 23, 50, 0.95) 78%,
+    rgba(120, 76, 28, 0.82) 82%,
+    rgba(229, 193, 108, 0.88) 100%
+  );
+  box-shadow: 0 2px 8px rgba(2, 5, 14, 0.65);
+}
+
+.arena-field-frame {
+  background: linear-gradient(
+    180deg,
+    rgba(10, 16, 36, 0.24) 0%,
+    rgba(6, 10, 24, 0.14) 50%,
+    rgba(10, 16, 36, 0.26) 100%
+  );
+  border: 1px solid rgba(200, 155, 60, 0.2);
+  box-shadow:
+    inset 0 0 18px rgba(3, 6, 16, 0.38),
+    inset 0 1px 0 rgba(246, 226, 165, 0.08);
+}
+
+@keyframes arena-direct-target-gold-pulse {
+  0%, 100% {
+    border-color: rgba(229, 193, 108, 0.76);
+    box-shadow:
+      inset 0 0 22px rgba(200, 155, 60, 0.18),
+      0 0 10px rgba(229, 193, 108, 0.32);
+  }
+  50% {
+    border-color: rgba(255, 243, 196, 0.98);
+    box-shadow:
+      inset 0 0 34px rgba(229, 193, 108, 0.34),
+      0 0 20px rgba(246, 226, 165, 0.6);
+  }
+}
+
+.arena-direct-target-gold-pulse {
+  animation: arena-direct-target-gold-pulse 1.35s ease-in-out infinite;
 }

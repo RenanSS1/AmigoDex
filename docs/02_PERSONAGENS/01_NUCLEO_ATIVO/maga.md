@@ -11,7 +11,7 @@
 ## Personalidade & Arquétipo
 O investidor calmo e viajado do grupo — analisa dividendos trimestrais (TIM vs Vivo, Petrobras, evitando cíclicas), aparece tomando vinho na sala VIP ou comendo moqueca em Salvador. No jogo da NFL foi "só pela resenha e pelas cheerleaders" achando que era o time do Tom Brady. Manda comentários secos e engraçados que sempre "arrancam uma risadola sincera".
 
-## Status Base (Estágio 1 — Escala Hearthstone)
+## Status Base (Estágio 1 — Escala da Arena)
 - **Custo (Poder):** 2
 - **Ataque:** 1
 - **Vida:** 4

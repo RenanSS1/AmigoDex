@@ -11,7 +11,7 @@ const CustomPortraitSvg: React.FC<{ card: CardDefinition }> = ({ card }) => {
     <svg
       viewBox="0 0 300 360"
       className="w-full h-full object-cover select-none"
-      aria-label={`Ilustração Hextech de ${card.name}`}
+      aria-label={`Ilustração de ${card.name}`}
     >
       <defs>
         <radialGradient id={`aura-${card.id}`} cx="50%" cy="42%" r="60%">
@@ -26,11 +26,11 @@ const CustomPortraitSvg: React.FC<{ card: CardDefinition }> = ({ card }) => {
         </linearGradient>
       </defs>
 
-      {/* Atmospheric Piltover Backdrop */}
+      {/* Atmospheric Arcane Backdrop */}
       <rect width="300" height="360" fill="#090D1D" />
       <rect width="300" height="360" fill={`url(#aura-${card.id})`} />
 
-      {/* Piltover Clockwork Rings */}
+      {/* Arcane Clockwork Rings */}
       <g opacity="0.24" stroke="#C89B3C" fill="none">
         <circle cx="150" cy="148" r="108" strokeWidth="1.2" strokeDasharray="6 6" />
         <circle cx="150" cy="148" r="82" strokeWidth="1.6" />
@@ -123,7 +123,7 @@ const CustomPortraitSvg: React.FC<{ card: CardDefinition }> = ({ card }) => {
 
       {slug === 'rafael_foscolo' && (
         <g>
-          {/* Hextech Gauntlet Energy Rings */}
+          {/* Arcane Gauntlet Energy Rings */}
           <rect x="64" y="132" width="34" height="28" rx="6" fill="#14B8A6" fillOpacity="0.28" stroke="#5EEAD4" strokeWidth="2" />
           <rect x="202" y="132" width="34" height="28" rx="6" fill="#14B8A6" fillOpacity="0.28" stroke="#5EEAD4" strokeWidth="2" />
           <circle cx="81" cy="146" r="5" fill="#99F6E4" />
@@ -143,14 +143,14 @@ const CustomPortraitSvg: React.FC<{ card: CardDefinition }> = ({ card }) => {
 
       {slug === 'daniel_frodo' && (
         <g>
-          {/* Discord Headset + Hextech Aegis Ring */}
+          {/* Discord Headset + Arcane Aegis Ring */}
           <circle cx="150" cy="144" r="62" fill="none" stroke="#38BDF8" strokeWidth="2.5" strokeDasharray="10 6" />
           <rect x="64" y="132" width="16" height="36" rx="5" fill="#312E81" stroke="#38BDF8" strokeWidth="2" />
           <rect x="220" y="132" width="16" height="36" rx="5" fill="#312E81" stroke="#38BDF8" strokeWidth="2" />
         </g>
       )}
 
-      {/* Hero Stylized Hextech Bust Silhouette */}
+      {/* Hero Stylized Bust Silhouette */}
       <g>
         <path
           d="M84 316 C88 232, 114 206, 150 206 C186 206, 212 232, 216 316 Z"
@@ -172,7 +172,7 @@ const CustomPortraitSvg: React.FC<{ card: CardDefinition }> = ({ card }) => {
           stroke={`url(#brass-${card.id})`}
           strokeWidth="3"
         />
-        {/* Glowing Hextech Visor / Eyes */}
+        {/* Glowing Arcane Visor / Eyes */}
         <path
           d="M132 142 L144 146 L132 150 Z M168 142 L156 146 L168 150 Z"
           fill={primary.accentHex}
@@ -213,7 +213,9 @@ export const CardArtwork: React.FC<{
           fetchPriority={priority ? 'high' : undefined}
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
-          className={`w-full h-full object-cover object-top transition-transform duration-300 ${
+          className={`w-full h-full object-cover ${
+            card.cardKind === 'acessorio' ? 'object-center' : 'object-top'
+          } transition-transform duration-300 ${
             card.cropZoom ? 'scale-[1.18] object-[50%_28%]' : ''
           }`}
         />

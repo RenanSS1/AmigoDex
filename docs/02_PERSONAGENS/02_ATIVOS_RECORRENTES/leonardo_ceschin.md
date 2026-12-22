@@ -11,7 +11,7 @@
 ## Personalidade & Arquétipo
 O diplomata sensato que tenta colocar senso crítico nas brigas mais acaloradas ("Paz sim, violência não 🔔🔔", "Estou consternado"). Aparece com figurinhas bem encaixadas, defende quem está levando apavoro injusto e também entrou no vício de farmar no *PokeIdle* ("É o puro farmas").
 
-## Status Base (Estágio 1 — Escala Hearthstone)
+## Status Base (Estágio 1 — Escala da Arena)
 - **Custo (Poder):** 2
 - **Ataque:** 1
 - **Vida:** 4

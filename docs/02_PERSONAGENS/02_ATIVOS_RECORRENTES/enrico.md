@@ -11,7 +11,7 @@
 ## Personalidade & Arquétipo
 O comentarista cirúrgico e sarcástico que aparece no meio da treta só pra soltar uma frase curta de efeito ("Vcs tão dando o que o Yago quer", "Linhas estão sendo perdidas"). Comerciante habilidoso no *PokeIdle* (comprou um Gengar de 550 milhões só no giro de mercado!), ainda acompanha *Heroes of the Storm* em 2026 e faz analogia com carregar 1x9 de Singed.
 
-## Status Base (Estágio 1 — Escala Hearthstone)
+## Status Base (Estágio 1 — Escala da Arena)
 - **Custo (Poder):** 3 *(Pontos = `3×1.0 + 3×0.75 + 1.5 = 6.75` → `6.75 / 2.5 = 2.70` → `3`)*
 - **Ataque:** 3
 - **Vida:** 3

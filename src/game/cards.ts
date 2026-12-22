@@ -4,6 +4,7 @@ import type { CardDefinition, OpponentPreset, Rarity } from './types';
 export const SEASON_1_ID = 't1-palheimmon';
 export const SEASON_1_NAME = 'PalHeimMon — Os Arautos da Discórdia Quântica';
 export const CREATOR_CARD_ID = 'renan_sousa_criador_mitica';
+export const AMIZADE_CARD_ID = 'amizade_rara';
 
 export const RARITY_META: Record<
   Rarity,
@@ -309,7 +310,7 @@ export const INITIAL_CARDS: CardDefinition[] = [
     seasonId: SEASON_1_ID,
     characterSlug: 'rafael_foscolo',
     name: 'Rafael Foscolo',
-    subtitle: 'Punhos Hextech',
+    subtitle: 'Punhos Arcanos',
     rarity: 'comum',
     isPromo: false,
     isTier1Base: true,
@@ -321,14 +322,14 @@ export const INITIAL_CARDS: CardDefinition[] = [
     passiveTier: 'light',
     cost: calculateCardCost(1, 4, 'light'), // 2
     hasTaunt: true,
-    passiveName: 'Guarda Hextech',
+    passiveName: 'Guarda Arcana',
     passiveDesc: 'Provocar. Recebe -1 de dano de cartas Físico (mín. 1).',
     moves: [
       {
         id: 'rf_m1',
         name: 'Bloqueio de Manopla',
         type: 'magia',
-        description: 'Segura a linha de frente com blindagem Hextech.',
+        description: 'Segura a linha de frente com blindagem arcana.',
       },
       {
         id: 'rf_m2',
@@ -340,7 +341,7 @@ export const INITIAL_CARDS: CardDefinition[] = [
     artStyleKey: 'rafael_foscolo',
     imageUrl: '/cards/rafael_foscolo.webp',
     activityRank: '#16 Geral · 3 msgs',
-    lore: 'Aparição rara do grupo, sempre pronto pra segurar a linha de frente com suas manoplas Hextech.',
+    lore: 'Aparição rara do grupo, sempre pronto pra segurar a linha de frente com suas manoplas arcanas.',
   },
   {
     id: 'pinto_t1',
@@ -508,7 +509,7 @@ export const INITIAL_CARDS: CardDefinition[] = [
       },
       {
         id: 'erick_gordao_m2',
-        name: 'Joinha Hextech',
+        name: 'Joinha Quântico',
         type: 'fisico',
         description: 'Chega sorrindo no laboratório e vira a mesa.',
       },
@@ -710,7 +711,7 @@ export const INITIAL_CARDS: CardDefinition[] = [
     passiveTier: 'strong',
     cost: calculateCardCost(6, 7, 'strong'), // 6
     hasShield: true,
-    passiveName: 'Arquiteto Hextech',
+    passiveName: 'Arquiteto Quântico',
     passiveDesc: 'Entrada: causa 1 de dano em todas as cartas inimigas e ganha Escudo.',
     moves: [
       {
@@ -738,6 +739,34 @@ export const INITIAL_CARDS: CardDefinition[] = [
     imageUrl: '/cards/renan_sousa_criador_mitica.webp',
     artStyleKey: 'renan_criador',
     lore: 'Carta Promo Mítica exclusiva da Temporada 1. Nunca cai em pacotes diários — concedida apenas aos que vencem o Desafio do Criador.',
+  },
+
+  // === CARTAS ACESSÓRIO ===
+  {
+    id: 'amizade_rara',
+    seasonId: SEASON_1_ID,
+    characterSlug: 'amizade',
+    name: 'Amizade',
+    subtitle: 'Em Nome da Amizade',
+    rarity: 'rara',
+    cardKind: 'acessorio',
+    isPromo: false,
+    pityOnly: true,
+    isTier1Base: false,
+    primaryType: 'suporte',
+    baseHp: 0,
+    baseAtk: 0,
+    baseDef: 0,
+    baseSpd: 0,
+    cost: 2,
+    passiveTier: 'strong',
+    passiveName: 'Em nome da AMIZAAAAAAAADE!',
+    passiveDesc:
+      'Todos os seus aliados em campo ganham +1/+1. Se Yago e Victor forem os únicos aliados no seu campo, ambos ganham +2/+2 e Escudo.',
+    moves: [],
+    imageUrl: '/cards/amizade.webp',
+    artStyleKey: 'amizade',
+    lore: 'Não existe meta, balanceamento ou apagão da Enel que segure dois irmãos alinhados na mesma mesa.',
   },
 ];
 

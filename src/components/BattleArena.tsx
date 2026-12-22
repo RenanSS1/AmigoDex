@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   Coins,
+  Heart,
   Layers,
   PackageOpen,
   Pencil,
@@ -23,13 +24,19 @@ import {
 } from 'lucide-react';
 import { soundFx } from '../game/audio';
 import { CREATOR_CARD_ID, OPPONENT_PRESETS } from '../game/cards';
-import { MAX_DECK_SIZE, isDeckBattleReady, type SavedDeck } from '../game/decks';
+import {
+  MAX_DECK_SIZE,
+  isDeckBattleReady,
+  sanitizeAccessoryId,
+  type SavedDeck,
+} from '../game/decks';
 import { ELEMENT_META } from '../game/elements';
 import { getDeckReadinessGuidance } from '../game/onboarding';
 import {
   MAX_BOARD_SIZE,
+  canPlayHandCard,
   chooseNextAiAction,
-  createHearthstoneMatch,
+  createArenaMatch,
   endTurn,
   executeAttack,
   getEffectiveAttack,
@@ -37,14 +44,25 @@ import {
   getSynergyAtkBonus,
   getValidAttackTargets,
   hasAvailableAction,
+  isHandCardAccessory,
   playHandCard,
   type AttackTarget,
   type BoardMinion,
   type DeckCardEntry,
   type HandCard,
-  type HearthstoneEvent,
-  type HearthstoneMatchState,
-} from '../game/hearthstoneEngine';
+  type ArenaEvent,
+  type ArenaMatchState,
+} from '../game/arenaEngine';
+import {
+  PASSIVE_ANIM_TIMINGS,
+  buildPassiveAnimationSteps,
+  computeProjectileArc,
+  getEffectivePassiveTimings,
+  type PassiveAnimationStep,
+  type PassiveEffectType,
+  type Point2D,
+  type ProjectileArcGeometry,
+} from '../game/passiveAnimation';
 import type {
   BattleMode,
   CardDefinition,
@@ -55,8 +73,23 @@ import type {
 } from '../game/types';
 import { CardArtwork } from './CardArtwork';
 import { ElementCrest, ElementIcon } from './ElementBadge';
-import { EvolutionLevelPips } from './HextechCard';
-import { HextechCornerOrnaments } from './HextechCornerOrnaments';
+import { EvolutionLevelPips } from './AmigoCard';
+import { CardCornerOrnaments } from './CardCornerOrnaments';
+import { HeroHpGem } from './HeroHpGem';
+import {
+  ArenaCenterRail,
+  ArenaChamferPlate,
+  ArenaFieldCorners,
+  ArenaHorizontalFillet,
+  type ArenaPlateSurface,
+  type ArenaPlateTone,
+} from './ArenaHudPrimitives';
+import {
+  ACCESSORY_OVERLAY_DURATION_MS,
+  ACCESSORY_OVERLAY_REDUCED_MS,
+  AccessoryActivationOverlay,
+  type AccessoryActivationData,
+} from './AccessoryActivationOverlay';
 
 const ArenaEvolutionOverlay: React.FC<{ stage: EvolutionStage }> = ({ stage }) => {
   if (stage <= 1) return null;
@@ -73,8 +106,8 @@ const ArenaEvolutionOverlay: React.FC<{ stage: EvolutionStage }> = ({ stage }) =
             : 'border-[#E5C16C]/55'
         }`}
       />
-      {/* Level 2+: Compact Hextech corners */}
-      <HextechCornerOrnaments
+      {/* Level 2+: Compact corner ornaments */}
+      <CardCornerOrnaments
         color={stage === 4 ? '#FFF3C4' : stage === 3 ? '#F6E2A5' : '#E5C16C'}
         size={stage >= 3 ? 9 : 7}
       />
@@ -219,10 +252,70 @@ const BoardSynergyIndicator: React.FC<{
 };
 
 const FloatingCombatBadge: React.FC<{
-  event: HearthstoneEvent;
+  event: ArenaEvent;
   className?: string;
   inline?: boolean;
-}> = ({ event, className = '-top-4 left-1/2 -translate-x-1/2', inline = false }) => {
+  variant?: 'default' | 'chamfer';
+}> = ({
+  event,
+  className = '-top-4 left-1/2 -translate-x-1/2',
+  inline = false,
+  variant = 'default',
+}) => {
+  if (variant === 'chamfer') {
+    const plateTone: ArenaPlateTone =
+      event.tone === 'damage'
+        ? 'rose'
+        : event.tone === 'shield'
+        ? 'cyan'
+        : event.tone === 'heal'
+        ? 'emerald'
+        : 'gold';
+    const plateSurface: ArenaPlateSurface =
+      event.tone === 'damage'
+        ? 'rose'
+        : event.tone === 'shield'
+        ? 'cyan'
+        : event.tone === 'heal'
+        ? 'emerald'
+        : 'deep';
+    const textTone =
+      event.tone === 'damage'
+        ? 'text-rose-100'
+        : event.tone === 'shield'
+        ? 'text-cyan-100'
+        : event.tone === 'heal'
+        ? 'text-emerald-100'
+        : 'text-[#FDE68A]';
+
+    return (
+      <motion.span
+        key={event.id}
+        data-testid="floating-combat-event"
+        initial={{ opacity: 0, y: 4, scale: 0.85 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ duration: 0.22, ease: 'easeOut' }}
+        className={`pointer-events-none ${
+          inline ? 'relative inline-block' : 'absolute'
+        } z-30 ${className}`}
+      >
+        <ArenaChamferPlate
+          shape="sm"
+          tone={plateTone}
+          surface={plateSurface}
+          shadow={false}
+          innerClassName="px-1.5 py-[2px] flex items-center justify-center"
+        >
+          <span
+            className={`whitespace-nowrap font-mono-num text-[9.5px] leading-none font-extrabold ${textTone}`}
+          >
+            {event.text}
+          </span>
+        </ArenaChamferPlate>
+      </motion.span>
+    );
+  }
+
   const toneClasses =
     event.tone === 'damage'
       ? 'text-rose-200 border-rose-500/80 bg-rose-950/92'
@@ -248,31 +341,42 @@ const FloatingCombatBadge: React.FC<{
   );
 };
 
-interface Point {
-  x: number;
-  y: number;
-}
-
 interface ProjectileVisual {
   id: number;
-  from: Point;
-  to: Point;
-  tone: HearthstoneEvent['tone'];
+  arc: ProjectileArcGeometry;
+  effectType: PassiveEffectType;
+  travelMs: number;
+}
+
+interface SelfChannelVisual {
+  id: number;
+  point: Point2D;
+  effectType: PassiveEffectType;
 }
 
 interface ImpactVisual {
   id: number;
   targetUid: string;
-  point: Point;
-  tone: HearthstoneEvent['tone'];
+  point: Point2D;
+  tone: ArenaEvent['tone'];
+  effectType?: PassiveEffectType;
   shieldBroken?: boolean;
   killed?: boolean;
 }
 
+interface PassivePopupVisual {
+  id: number;
+  point: Point2D;
+  text: string;
+  tone: ArenaEvent['tone'];
+  effectType: PassiveEffectType;
+}
+
 interface PassiveHighlight {
   sourceUid: string;
-  badge: string;
-  tone: HearthstoneEvent['tone'];
+  pillLabel: string;
+  effectType: PassiveEffectType;
+  phase: 'activation' | 'travel' | 'impact';
 }
 
 interface AttackMotion {
@@ -282,136 +386,437 @@ interface AttackMotion {
   dy: number;
 }
 
-function measureUnitCenter(container: HTMLElement | null, uid: string): Point | null {
+interface PassiveEffectStyle {
+  coreHex: string;
+  primaryHex: string;
+  secondaryHex: string;
+  trailHex: string;
+  cardHighlightClass: string;
+  auraStyle: React.CSSProperties;
+  pillClass: string;
+}
+
+const PASSIVE_EFFECT_STYLES: Record<PassiveEffectType, PassiveEffectStyle> = {
+  damage: {
+    coreHex: '#FFF7ED',
+    primaryHex: '#F97316',
+    secondaryHex: '#FB7185',
+    trailHex: '#FB923C',
+    cardHighlightClass:
+      'border-orange-400 ring-2 ring-rose-500/90 shadow-[0_0_24px_rgba(249,115,22,0.85),0_0_12px_rgba(244,63,94,0.75)]',
+    auraStyle: {
+      borderColor: '#FB923C',
+      boxShadow:
+        '0 0 18px rgba(249,115,22,0.78), inset 0 0 12px rgba(244,63,94,0.34)',
+    },
+    pillClass:
+      'bg-gradient-to-r from-rose-950/95 to-orange-950/95 border-orange-400 text-orange-100 shadow-[0_0_12px_rgba(249,115,22,0.72)]',
+  },
+  heal: {
+    coreHex: '#ECFDF5',
+    primaryHex: '#34D399',
+    secondaryHex: '#FDE68A',
+    trailHex: '#6EE7B7',
+    cardHighlightClass:
+      'border-emerald-300 ring-2 ring-amber-300/80 shadow-[0_0_24px_rgba(52,211,153,0.85),0_0_12px_rgba(253,230,138,0.65)]',
+    auraStyle: {
+      borderColor: '#6EE7B7',
+      boxShadow:
+        '0 0 18px rgba(52,211,153,0.8), inset 0 0 12px rgba(253,230,138,0.3)',
+    },
+    pillClass:
+      'bg-gradient-to-r from-emerald-950/95 to-teal-950/95 border-emerald-300 text-emerald-100 shadow-[0_0_12px_rgba(52,211,153,0.68)]',
+  },
+  buff_atk: {
+    coreHex: '#FFFBEB',
+    primaryHex: '#F59E0B',
+    secondaryHex: '#FDE68A',
+    trailHex: '#FBBF24',
+    cardHighlightClass:
+      'border-[#FDE68A] ring-2 ring-amber-400/90 shadow-[0_0_24px_rgba(245,158,11,0.85),0_0_12px_rgba(253,230,138,0.7)]',
+    auraStyle: {
+      borderColor: '#FDE68A',
+      boxShadow:
+        '0 0 18px rgba(245,158,11,0.8), inset 0 0 12px rgba(253,230,138,0.35)',
+    },
+    pillClass:
+      'bg-gradient-to-r from-[#261704]/95 to-[#3A2206]/95 border-[#FDE68A] text-[#FEF3C7] shadow-[0_0_12px_rgba(245,158,11,0.72)]',
+  },
+  shield: {
+    coreHex: '#F0F9FF',
+    primaryHex: '#38BDF8',
+    secondaryHex: '#67E8F9',
+    trailHex: '#7DD3FC',
+    cardHighlightClass:
+      'border-cyan-300 ring-2 ring-sky-400/90 shadow-[0_0_24px_rgba(56,189,248,0.88),0_0_12px_rgba(103,232,249,0.7)]',
+    auraStyle: {
+      borderColor: '#67E8F9',
+      boxShadow:
+        '0 0 18px rgba(56,189,248,0.82), inset 0 0 12px rgba(103,232,249,0.35)',
+    },
+    pillClass:
+      'bg-gradient-to-r from-sky-950/95 to-cyan-950/95 border-cyan-300 text-cyan-100 shadow-[0_0_12px_rgba(56,189,248,0.74)]',
+  },
+};
+
+function measureUnitCenter(container: HTMLElement | null, uid: string): Point2D | null {
   if (!container) return null;
   const el = container.querySelector<HTMLElement>(`[data-anim-uid="${uid}"]`);
   if (!el) return null;
   const cRect = container.getBoundingClientRect();
   const eRect = el.getBoundingClientRect();
+  if (eRect.width === 0 && eRect.height === 0) return null;
   return {
     x: eRect.left - cRect.left + eRect.width / 2,
     y: eRect.top - cRect.top + eRect.height / 2,
   };
 }
 
-function getToneGlowHex(tone: HearthstoneEvent['tone']): string {
+function snapshotUnitCenters(container: HTMLElement | null): Map<string, Point2D> {
+  const map = new Map<string, Point2D>();
+  if (!container) return map;
+  const cRect = container.getBoundingClientRect();
+  const nodes = container.querySelectorAll<HTMLElement>('[data-anim-uid]');
+  nodes.forEach((el) => {
+    const uid = el.dataset.animUid;
+    if (!uid) return;
+    const eRect = el.getBoundingClientRect();
+    if (eRect.width === 0 && eRect.height === 0) return;
+    map.set(uid, {
+      x: eRect.left - cRect.left + eRect.width / 2,
+      y: eRect.top - cRect.top + eRect.height / 2,
+    });
+  });
+  return map;
+}
+
+function clampPopupPoint(container: HTMLElement | null, point: Point2D): Point2D {
+  if (!container) return point;
+  const rect = container.getBoundingClientRect();
+  const padX = 48;
+  const padY = 28;
+  return {
+    x: Math.max(padX, Math.min(Math.max(padX, rect.width - padX), point.x)),
+    y: Math.max(padY, Math.min(Math.max(padY, rect.height - padY), point.y - 26)),
+  };
+}
+
+function getToneGlowHex(tone: ArenaEvent['tone'], effectType?: PassiveEffectType): string {
+  if (effectType) {
+    return PASSIVE_EFFECT_STYLES[effectType].primaryHex;
+  }
   switch (tone) {
     case 'heal':
       return '#34D399';
     case 'damage':
-      return '#FB7185';
+      return '#F97316';
     case 'shield':
       return '#38BDF8';
     case 'synergy':
-      return '#C084FC';
+      return '#FB7185';
     default:
-      return '#F6E2A5';
+      return '#F59E0B';
   }
+}
+
+function detectPrefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+/**
+ * Monta um estado intermediário após baixar a carta da mão:
+ * a carta já entra em campo (mão e Poder atualizados), mas os alvos
+ * (aliados, inimigos e Heróis) ainda preservam HP/Escudo pré-passiva até a Batida 3 (Impacto).
+ */
+function buildPrePassivePlayState(
+  currentMatch: ArenaMatchState,
+  nextMatch: ArenaMatchState,
+  handUid: string,
+  steps: readonly PassiveAnimationStep[]
+): ArenaMatchState {
+  const side = currentMatch.activeSide;
+  const oppSide = side === 'player' ? 'enemy' : 'player';
+  const playedHandCard = currentMatch[side].hand.find((c) => c.uid === handUid);
+  const summonedMinion = nextMatch[side].board.find((m) => m.uid === handUid);
+  if (!playedHandCard || !summonedMinion) {
+    return nextMatch;
+  }
+
+  const hasSelfShieldStep = steps.some((s) => s.grantsSelfShield && s.sourceUid === handUid);
+  const interimSummoned: BoardMinion = {
+    ...summonedMinion,
+    attack: playedHandCard.attack,
+    hp: playedHandCard.hp,
+    maxHp: playedHandCard.hp,
+    shield: hasSelfShieldStep ? false : summonedMinion.shield,
+  };
+
+  const interimSideState = {
+    ...currentMatch[side],
+    mana: nextMatch[side].mana,
+    hand: nextMatch[side].hand,
+    board: [...currentMatch[side].board, interimSummoned],
+  };
+
+  return {
+    ...currentMatch,
+    [side]: interimSideState,
+    [oppSide]: currentMatch[oppSide],
+    winner: null,
+    recentEvents: currentMatch.recentEvents,
+  };
 }
 
 const PassiveActivationBadge: React.FC<{
   badge: string;
-  tone: HearthstoneEvent['tone'];
-}> = ({ badge, tone }) => {
-  const toneClass =
-    tone === 'heal'
-      ? 'bg-emerald-950/95 border-emerald-400 text-emerald-200'
-      : tone === 'shield'
-      ? 'bg-sky-950/95 border-cyan-300 text-cyan-100'
-      : tone === 'synergy'
-      ? 'bg-purple-950/95 border-purple-300 text-purple-100'
-      : tone === 'damage'
-      ? 'bg-rose-950/95 border-rose-400 text-rose-100'
-      : 'bg-[#1D1508]/95 border-[#F6E2A5] text-[#FDE68A]';
+  effectType: PassiveEffectType;
+}> = ({ badge, effectType }) => {
+  const style = PASSIVE_EFFECT_STYLES[effectType];
 
   return (
     <motion.span
       data-testid="passive-activation-badge"
-      initial={{ opacity: 0, y: 4, scale: 0.85 }}
-      animate={{ opacity: 1, y: -2, scale: 1 }}
-      exit={{ opacity: 0, y: -6, scale: 0.9 }}
-      transition={{ duration: 0.16, ease: 'easeOut' }}
-      className={`pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 z-40 whitespace-nowrap rounded-full border px-1.5 py-[1px] text-[8.5px] font-extrabold uppercase tracking-wider shadow-lg ${toneClass}`}
+      initial={{ opacity: 0, y: 6, scale: 0.8 }}
+      animate={{ opacity: 1, y: -3, scale: 1 }}
+      exit={{ opacity: 0, y: -8, scale: 0.9 }}
+      transition={{ duration: 0.18, ease: 'easeOut' }}
+      className={`pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 z-40 whitespace-nowrap rounded-full border px-2 py-[2px] text-[9px] font-extrabold uppercase tracking-wider ${style.pillClass}`}
     >
       {badge}
     </motion.span>
   );
 };
 
-const ArenaProjectileOverlay: React.FC<{ projectile: ProjectileVisual }> = ({ projectile }) => {
-  const color = getToneGlowHex(projectile.tone);
-  const angleDeg =
-    (Math.atan2(projectile.to.y - projectile.from.y, projectile.to.x - projectile.from.x) * 180) /
-    Math.PI;
+const ArenaProjectileLayer: React.FC<{ projectiles: ProjectileVisual[] }> = ({ projectiles }) => {
+  if (projectiles.length === 0) return null;
 
   return (
-    <motion.div
-      key={projectile.id}
-      data-testid="arena-projectile"
+    <div
       aria-hidden="true"
-      initial={{
-        x: projectile.from.x - 10,
-        y: projectile.from.y - 10,
-        scale: 0.7,
-        opacity: 0.95,
-      }}
-      animate={{
-        x: projectile.to.x - 10,
-        y: projectile.to.y - 10,
-        scale: 1.15,
-        opacity: [0.95, 1, 0.85],
-      }}
-      exit={{ opacity: 0, scale: 0.5 }}
-      transition={{ duration: 0.21, ease: [0.22, 1, 0.36, 1] }}
+      className="pointer-events-none absolute inset-0 z-40 overflow-visible"
+    >
+      {/* Feixes luminosos SVG acompanhando a trajetória (reta ou leque AoE) */}
+      <svg className="pointer-events-none absolute inset-0 w-full h-full overflow-visible">
+        {projectiles.map((proj) => {
+          const style = PASSIVE_EFFECT_STYLES[proj.effectType];
+          const durationSec = Math.max(0.12, proj.travelMs / 1000);
+          const strokeWidth =
+            proj.effectType === 'heal' ? 5 : proj.effectType === 'shield' ? 5.5 : 4.5;
+
+          return (
+            <g key={`beam-${proj.id}`}>
+              {/* Halo externo difuso */}
+              <motion.path
+                d={proj.arc.pathD}
+                fill="none"
+                stroke={style.primaryHex}
+                strokeWidth={strokeWidth * 2.1}
+                strokeLinecap="round"
+                initial={{ pathLength: 0, opacity: 0.25 }}
+                animate={{ pathLength: 1, opacity: [0.35, 0.65, 0.18] }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: durationSec, ease: [0.22, 1, 0.36, 1] }}
+                style={{ filter: `drop-shadow(0 0 8px ${style.primaryHex})` }}
+              />
+              {/* Núcleo luminoso do feixe */}
+              <motion.path
+                d={proj.arc.pathD}
+                fill="none"
+                stroke={style.coreHex}
+                strokeWidth={Math.max(2, strokeWidth * 0.55)}
+                strokeLinecap="round"
+                strokeDasharray={proj.effectType === 'heal' ? '7 5' : undefined}
+                initial={{ pathLength: 0, opacity: 0.9 }}
+                animate={{ pathLength: 1, opacity: [0.95, 1, 0.3] }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: durationSec, ease: [0.22, 1, 0.36, 1] }}
+              />
+            </g>
+          );
+        })}
+      </svg>
+
+      {/* Cabeça/Orbe de cada projétil voando sincronizada com a curva */}
+      {projectiles.map((proj) => {
+        const style = PASSIVE_EFFECT_STYLES[proj.effectType];
+        const durationSec = Math.max(0.12, proj.travelMs / 1000);
+        const radius = proj.effectType === 'heal' ? 12 : proj.effectType === 'shield' ? 12 : 11;
+
+        return (
+          <motion.div
+            key={proj.id}
+            data-testid="arena-projectile"
+            data-effect-type={proj.effectType}
+            initial={{
+              x: proj.arc.from.x - radius,
+              y: proj.arc.from.y - radius,
+              scale: 0.65,
+              opacity: 0.95,
+            }}
+            animate={{
+              x: [
+                proj.arc.from.x - radius,
+                proj.arc.mid.x - radius,
+                proj.arc.to.x - radius,
+              ],
+              y: [
+                proj.arc.from.y - radius,
+                proj.arc.mid.y - radius,
+                proj.arc.to.y - radius,
+              ],
+              scale: proj.effectType === 'heal' ? [0.75, 1.25, 1.0] : [0.75, 1.18, 1.12],
+              opacity: [0.95, 1, 0.92],
+            }}
+            exit={{ opacity: 0, scale: 0.45 }}
+            transition={{ duration: durationSec, ease: [0.22, 1, 0.36, 1] }}
+            style={{
+              width: radius * 2,
+              height: radius * 2,
+              rotate: proj.arc.angleDeg,
+              background:
+                proj.effectType === 'shield'
+                  ? `radial-gradient(circle, ${style.coreHex} 0%, ${style.secondaryHex} 48%, ${style.primaryHex}CC 74%, transparent 100%)`
+                  : `radial-gradient(circle, ${style.coreHex} 0%, ${style.primaryHex} 48%, ${style.secondaryHex}AA 75%, transparent 100%)`,
+              boxShadow: `0 0 20px ${style.primaryHex}, 0 0 8px ${style.coreHex}`,
+            }}
+            className={`pointer-events-none absolute top-0 left-0 ${
+              proj.effectType === 'buff_atk' ? 'rounded-md' : 'rounded-full'
+            }`}
+          >
+            {/* Cauda luminosa direcional */}
+            <span
+              aria-hidden="true"
+              style={{
+                background: `linear-gradient(90deg, transparent 0%, ${style.trailHex}DD 100%)`,
+              }}
+              className="block absolute right-2.5 top-1/2 -translate-y-1/2 w-11 h-2 rounded-full opacity-90"
+            />
+            {proj.effectType === 'heal' && (
+              <span
+                aria-hidden="true"
+                style={{ borderColor: style.secondaryHex }}
+                className="block absolute -inset-1 rounded-full border opacity-85"
+              />
+            )}
+          </motion.div>
+        );
+      })}
+    </div>
+  );
+};
+
+const ArenaSelfChannelOverlay: React.FC<{ channel: SelfChannelVisual }> = ({ channel }) => {
+  const style = PASSIVE_EFFECT_STYLES[channel.effectType];
+  return (
+    <div
+      aria-hidden="true"
+      data-testid="arena-self-channel"
+      data-effect-type={channel.effectType}
       style={{
-        rotate: angleDeg,
-        background: `radial-gradient(circle, #FFFFFF 0%, ${color} 45%, transparent 78%)`,
-        boxShadow: `0 0 18px ${color}`,
+        left: channel.point.x,
+        top: channel.point.y,
+        transform: 'translate3d(-50%, -50%, 0)',
       }}
-      className="pointer-events-none absolute top-0 left-0 w-5 h-5 rounded-full z-40"
+      className="pointer-events-none absolute z-40"
     >
       <span
-        aria-hidden="true"
         style={{
-          background: `linear-gradient(90deg, transparent 0%, ${color}CC 100%)`,
+          borderColor: style.secondaryHex,
+          boxShadow: `0 0 22px ${style.primaryHex}, inset 0 0 14px ${style.primaryHex}66`,
+          background: `radial-gradient(circle, ${style.primaryHex}30 0%, transparent 72%)`,
         }}
-        className="block absolute right-2 top-1/2 -translate-y-1/2 w-10 h-1.5 rounded-full opacity-80"
+        className="arena-self-channel block w-20 h-20 rounded-full border-2"
       />
-    </motion.div>
+    </div>
   );
 };
 
 const ArenaImpactOverlay: React.FC<{ impact: ImpactVisual }> = ({ impact }) => {
-  const color = impact.shieldBroken ? '#38BDF8' : getToneGlowHex(impact.tone);
+  const color = impact.shieldBroken
+    ? '#38BDF8'
+    : getToneGlowHex(impact.tone, impact.effectType);
   return (
     <div
-      key={impact.id}
       aria-hidden="true"
-      data-testid={impact.shieldBroken ? 'arena-shield-break' : 'arena-impact-burst'}
+      data-testid={
+        impact.shieldBroken
+          ? 'arena-shield-break'
+          : impact.killed
+          ? 'arena-kill-burst'
+          : 'arena-impact-burst'
+      }
       style={{
-        transform: `translate3d(${impact.point.x}px, ${impact.point.y}px, 0)`,
+        left: impact.point.x,
+        top: impact.point.y,
+        transform: 'translate3d(-50%, -50%, 0)',
       }}
-      className="pointer-events-none absolute top-0 left-0 z-40 -translate-x-1/2 -translate-y-1/2"
+      className="pointer-events-none absolute z-40"
     >
       {/* Core Impact Flash */}
       <span
         style={{
-          background: `radial-gradient(circle, #FFFFFF 0%, ${color}BB 42%, transparent 74%)`,
+          background: `radial-gradient(circle, #FFFFFF 0%, ${color}CC 44%, transparent 76%)`,
         }}
         className="arena-card-flash block w-16 h-16 rounded-full"
       />
-      {/* Shield Break or Destruction Shockwave Ring */}
-      {(impact.shieldBroken || impact.killed) && (
+      {/* Shield Break Shockwave Ring */}
+      {impact.shieldBroken && (
         <span
           style={{
-            borderColor: impact.shieldBroken ? '#BAE6FD' : '#FDA4AF',
-            boxShadow: impact.shieldBroken
-              ? '0 0 16px rgba(56,189,248,0.85)'
-              : '0 0 16px rgba(244,63,94,0.75)',
+            borderColor: '#BAE6FD',
+            boxShadow: '0 0 20px rgba(56,189,248,0.9), inset 0 0 10px rgba(186,230,253,0.65)',
           }}
-          className="arena-shield-break absolute inset-0 rounded-full border-2"
+          className="arena-shield-break absolute -inset-1 rounded-full border-2"
         />
       )}
+      {/* Destruction Shockwave Ring */}
+      {impact.killed && !impact.shieldBroken && (
+        <span
+          style={{
+            borderColor: '#FDA4AF',
+            boxShadow: '0 0 22px rgba(244,63,94,0.85), 0 0 10px rgba(249,115,22,0.75)',
+          }}
+          className="arena-kill-burst absolute -inset-1 rounded-full border-2"
+        />
+      )}
+    </div>
+  );
+};
+
+const PassiveFloatingNumberOverlay: React.FC<{ popup: PassivePopupVisual }> = ({ popup }) => {
+  const toneClasses =
+    popup.tone === 'damage' || popup.effectType === 'damage'
+      ? popup.tone === 'shield'
+        ? 'text-cyan-100 border-cyan-300/90 bg-sky-950/95 shadow-[0_0_14px_rgba(56,189,248,0.7)]'
+        : 'text-rose-100 border-orange-400/90 bg-rose-950/95 shadow-[0_0_14px_rgba(249,115,22,0.7)]'
+      : popup.tone === 'shield' || popup.effectType === 'shield'
+      ? 'text-cyan-100 border-cyan-300/90 bg-[#0F1B36]/95 shadow-[0_0_14px_rgba(56,189,248,0.7)]'
+      : popup.tone === 'heal' || popup.effectType === 'heal'
+      ? 'text-emerald-100 border-emerald-300/90 bg-emerald-950/95 shadow-[0_0_14px_rgba(52,211,153,0.65)]'
+      : 'text-[#FEF3C7] border-[#FDE68A]/90 bg-[#221606]/95 shadow-[0_0_14px_rgba(245,158,11,0.65)]';
+
+  return (
+    <div
+      style={{
+        left: popup.point.x,
+        top: popup.point.y,
+        transform: 'translate3d(-50%, -50%, 0)',
+      }}
+      className="pointer-events-none absolute z-50"
+    >
+      <motion.span
+        data-testid="floating-combat-event"
+        initial={{ opacity: 0, y: 8, scale: 0.72 }}
+        animate={{ opacity: 1, y: -10, scale: 1.06 }}
+        exit={{ opacity: 0, y: -20, scale: 0.92 }}
+        transition={{ duration: 0.24, ease: 'easeOut' }}
+        className={`inline-block whitespace-nowrap font-mono-num text-[11px] font-extrabold px-2 py-0.5 rounded-md border ${toneClasses}`}
+      >
+        {popup.text}
+      </motion.span>
     </div>
   );
 };
@@ -456,17 +861,23 @@ const PowerCrystalsHud: React.FC<{
       }`}
     >
       <span
-        className={`font-mono-num font-bold text-sky-200 leading-none whitespace-nowrap ${
-          isCompact ? 'text-[11px]' : 'text-xs'
+        className={`font-mono-num font-bold text-sky-200 leading-none whitespace-nowrap drop-shadow-[0_1px_1px_rgba(0,0,0,0.85)] ${
+          isCompact ? 'text-[10.5px]' : 'text-[11.5px]'
         }`}
         data-testid={testId}
       >
         {mana}/{maxMana}
-        {showPowerLabel ? ' Poder' : ''}
+        {showPowerLabel ? (
+          <span className="ml-1 text-[10px] font-semibold uppercase tracking-wider text-[#E5C16C]/90">
+            Poder
+          </span>
+        ) : (
+          ''
+        )}
       </span>
       <div
         className={`flex items-center flex-wrap max-w-full ${
-          isCompact ? 'gap-[2px] mt-1' : 'gap-0.5 mt-0.5'
+          isCompact ? 'gap-[2px] mt-1' : 'gap-[3px] mt-1'
         }`}
         aria-label={ariaLabel}
       >
@@ -478,13 +889,13 @@ const PowerCrystalsHud: React.FC<{
               className={`inline-block rounded-[2px] border transition-colors ${
                 isCompact
                   ? 'w-[5px] h-[9px]'
-                  : 'w-2 h-2.5 min-[390px]:w-2.5 min-[390px]:h-3'
+                  : 'w-2 h-2.5 min-[390px]:w-[9px] min-[390px]:h-[11px]'
               } ${
                 lit
                   ? isCompact
                     ? 'bg-sky-400 border-sky-200 shadow-[0_0_4px_#38BDF8]'
                     : 'bg-sky-400 border-sky-200 shadow-[0_0_6px_#38BDF8]'
-                  : 'bg-[#0C1329] border-slate-700'
+                  : 'bg-[#080E22] border-slate-700/90'
               }`}
             />
           );
@@ -494,69 +905,35 @@ const PowerCrystalsHud: React.FC<{
   );
 };
 
-const DeckCountBadge: React.FC<{ count: number; testId?: string }> = ({
+const DeckCountBadge: React.FC<{
+  count: number;
+  testId?: string;
+}> = ({
   count,
   testId = 'player-deck-counter',
 }) => {
   const label =
     count === 1 ? '1 carta restante no deck' : `${count} cartas restantes no deck`;
   return (
-    <div
-      data-testid={testId}
+    <ArenaChamferPlate
+      testId={testId}
       title={label}
-      aria-label={label}
-      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0C1226]/95 border border-[#C89B3C]/55 px-2.5 py-1 shadow-md shrink-0 select-none"
+      ariaLabel={label}
+      shape="md"
+      tone="default"
+      surface="deep"
+      shadow
+      className="inline-flex shrink-0 select-none"
+      innerClassName="flex items-center gap-1.5 px-2.5 py-1"
     >
-      <Layers className="w-3.5 h-3.5 text-[#E5C16C] shrink-0" aria-hidden="true" />
-      <span className="font-mono-num text-xs font-extrabold text-[#F6E2A5] leading-none">
+      <Layers
+        className="text-[#E5C16C] shrink-0 w-3.5 h-3.5"
+        aria-hidden="true"
+      />
+      <span className="font-mono-num tabular-nums font-extrabold text-[#F6E2A5] leading-none text-xs">
         {count}
       </span>
-    </div>
-  );
-};
-
-const HeroHpDrop: React.FC<{
-  hp: number;
-  isTargetable?: boolean;
-  onClick?: () => void;
-  testId?: string;
-  label: string;
-}> = ({ hp, isTargetable = false, onClick, testId, label }) => {
-  const Tag = onClick ? 'button' : 'div';
-  const gradId = `hero-hp-${(testId ?? 'unit').replace(/[^a-zA-Z0-9_-]/g, '')}`;
-  return (
-    <Tag
-      type={onClick ? 'button' : undefined}
-      data-testid={testId}
-      aria-label={`${label}: ${hp} HP`}
-      onClick={onClick}
-      className={`relative w-11 h-12 flex items-center justify-center shrink-0 select-none transition-transform ${
-        isTargetable
-          ? 'scale-110 cursor-pointer ring-2 ring-rose-400/80 rounded-full drop-shadow-[0_0_12px_rgba(244,63,94,0.95)]'
-          : onClick
-          ? 'cursor-default'
-          : ''
-      }`}
-    >
-      <svg viewBox="0 0 36 42" className="absolute inset-0 w-full h-full" aria-hidden="true">
-        <defs>
-          <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#FB7185" />
-            <stop offset="48%" stopColor="#E11D48" />
-            <stop offset="100%" stopColor="#881337" />
-          </linearGradient>
-        </defs>
-        <path
-          d="M18 2 C18 2, 33 17, 33 26.5 C33 34.8, 26.3 40, 18 40 C9.7 40, 3 34.8, 3 26.5 C3 17, 18 2, 18 2 Z"
-          fill={`url(#${gradId})`}
-          stroke={isTargetable ? '#FDA4AF' : '#F6E2A5'}
-          strokeWidth={isTargetable ? '3' : '2.2'}
-        />
-      </svg>
-      <span className="relative z-10 font-mono-num text-base font-extrabold text-white pt-1.5 drop-shadow-[0_1.5px_2px_rgba(0,0,0,0.95)]">
-        {hp}
-      </span>
-    </Tag>
+    </ArenaChamferPlate>
   );
 };
 
@@ -573,17 +950,21 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   onFinishBattle,
 }) => {
   const [selectedPreset, setSelectedPreset] = useState<OpponentPreset | null>(null);
-  const [match, setMatch] = useState<HearthstoneMatchState | null>(null);
+  const [match, setMatch] = useState<ArenaMatchState | null>(null);
   const [selectedHandUid, setSelectedHandUid] = useState<string | null>(null);
   const [hoveredHandUid, setHoveredHandUid] = useState<string | null>(null);
   const [selectedAttackerUid, setSelectedAttackerUid] = useState<string | null>(null);
   const [isAnimating, setIsAnimating] = useState(false);
   const [attackMotion, setAttackMotion] = useState<AttackMotion | null>(null);
-  const [shakingUid, setShakingUid] = useState<string | null>(null);
+  const [shakingMap, setShakingMap] = useState<Record<string, 'hard' | 'soft'>>({});
   const [arenaShaking, setArenaShaking] = useState(false);
   const [passiveHighlight, setPassiveHighlight] = useState<PassiveHighlight | null>(null);
-  const [activeProjectile, setActiveProjectile] = useState<ProjectileVisual | null>(null);
+  const [activeProjectiles, setActiveProjectiles] = useState<ProjectileVisual[]>([]);
+  const [activeSelfChannels, setActiveSelfChannels] = useState<SelfChannelVisual[]>([]);
   const [activeImpacts, setActiveImpacts] = useState<ImpactVisual[]>([]);
+  const [passivePopups, setPassivePopups] = useState<PassivePopupVisual[]>([]);
+  const [accessoryActivation, setAccessoryActivation] = useState<AccessoryActivationData | null>(null);
+  const [suppressedEventIds, setSuppressedEventIds] = useState<Set<number>>(() => new Set());
   const [previewCard, setPreviewCard] = useState<PreviewCardData | null>(null);
   const [activeSynergyTooltip, setActiveSynergyTooltip] = useState<string | null>(null);
   const [coinTossPhase, setCoinTossPhase] = useState<'flipping' | 'result' | 'done'>('done');
@@ -605,8 +986,16 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   const dragHandRef = useRef<{ uid: string; startY: number } | null>(null);
   const coinTimersRef = useRef<number[]>([]);
   const animTimersRef = useRef<number[]>([]);
+  const animWaitersRef = useRef<Array<{ id: number; cancel: () => void }>>([]);
   const animSeqRef = useRef(1);
+  const activeRunIdRef = useRef(0);
+  const isAnimatingRef = useRef(false);
   const lastEventIdRef = useRef(0);
+
+  const setAnimatingLock = (locked: boolean) => {
+    isAnimatingRef.current = locked;
+    setIsAnimating(locked);
+  };
 
   const clearCoinTimers = () => {
     for (const id of coinTimersRef.current) {
@@ -620,141 +1009,324 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
       window.clearTimeout(id);
     }
     animTimersRef.current = [];
+    const pending = animWaitersRef.current;
+    animWaitersRef.current = [];
+    for (const waiter of pending) {
+      window.clearTimeout(waiter.id);
+      waiter.cancel();
+    }
   };
 
   const resetAnimVisuals = () => {
+    activeRunIdRef.current += 1;
     clearAnimTimers();
-    setIsAnimating(false);
+    setAnimatingLock(false);
     setAttackMotion(null);
-    setShakingUid(null);
+    setShakingMap({});
     setArenaShaking(false);
     setPassiveHighlight(null);
-    setActiveProjectile(null);
+    setActiveProjectiles([]);
+    setActiveSelfChannels([]);
     setActiveImpacts([]);
+    setPassivePopups([]);
+    setAccessoryActivation(null);
+    setSuppressedEventIds(new Set());
   };
 
   const scheduleAnim = (fn: () => void, delayMs: number) => {
-    const id = window.setTimeout(fn, delayMs);
+    const id = window.setTimeout(() => {
+      animTimersRef.current = animTimersRef.current.filter((t) => t !== id);
+      fn();
+    }, delayMs);
     animTimersRef.current.push(id);
     return id;
   };
 
+  const waitAnim = (ms: number, runId: number): Promise<boolean> => {
+    if (activeRunIdRef.current !== runId) {
+      return Promise.resolve(false);
+    }
+    if (ms <= 0) {
+      return Promise.resolve(activeRunIdRef.current === runId);
+    }
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+      const id = window.setTimeout(() => {
+        animWaitersRef.current = animWaitersRef.current.filter((w) => w.id !== id);
+        finish(activeRunIdRef.current === runId);
+      }, ms);
+      animWaitersRef.current.push({
+        id,
+        cancel: () => finish(false),
+      });
+    });
+  };
+
+  const registerSuppressedEvents = (ids: readonly number[]) => {
+    if (ids.length === 0) return;
+    setSuppressedEventIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return next;
+    });
+  };
+
   const spawnImpact = (
     targetUid: string,
-    tone: HearthstoneEvent['tone'],
-    opts?: { point?: Point | null; shieldBroken?: boolean; killed?: boolean }
+    tone: ArenaEvent['tone'],
+    opts?: {
+      point?: Point2D | null;
+      effectType?: PassiveEffectType;
+      shieldBroken?: boolean;
+      killed?: boolean;
+      durationMs?: number;
+    }
   ) => {
     const point = opts?.point ?? measureUnitCenter(battlefieldRef.current, targetUid);
     if (!point) return;
     const id = animSeqRef.current++;
     setActiveImpacts((prev) => [
-      ...prev.slice(-6),
+      ...prev.slice(-8),
       {
         id,
         targetUid,
         point,
         tone,
+        effectType: opts?.effectType,
         shieldBroken: opts?.shieldBroken,
         killed: opts?.killed,
       },
     ]);
     scheduleAnim(() => {
       setActiveImpacts((prev) => prev.filter((item) => item.id !== id));
-    }, 340);
+    }, opts?.durationMs ?? 380);
   };
 
-  const runPassiveQueue = (
-    events: HearthstoneEvent[],
-    onComplete?: () => void
+  const runPassiveSteps = async (
+    steps: PassiveAnimationStep[],
+    options: {
+      finalMatch?: ArenaMatchState;
+      preSnapshot?: Map<string, Point2D>;
+      onStepImpact?: (step: PassiveAnimationStep, stepIdx: number) => void;
+      commitFinalOnLastImpact?: boolean;
+      runId?: number;
+    } = {}
   ) => {
-    // Filter actionable passive/synergy/shield events and cap queue to keep mobile pacing snappy
-    const queue = events
-      .filter(
-        (ev) =>
-          ev.kind === 'passive' ||
-          ev.kind === 'synergy' ||
-          ev.kind === 'shield' ||
-          ev.kind === 'shield_break' ||
-          ev.kind === 'keyword'
-      )
-      .slice(0, 3);
+    const runId = options.runId ?? ++activeRunIdRef.current;
 
-    if (queue.length === 0) {
-      onComplete?.();
+    if (steps.length === 0) {
+      if (options.finalMatch && activeRunIdRef.current === runId) {
+        setMatch(options.finalMatch);
+      }
+      if (activeRunIdRef.current === runId) {
+        setAnimatingLock(false);
+      }
       return;
     }
 
-    setIsAnimating(true);
+    setAnimatingLock(true);
+    const prefersReducedMotion = detectPrefersReducedMotion();
+    const { activationMs, travelMs, impactMs } =
+      getEffectivePassiveTimings(prefersReducedMotion);
+    let finalCommitted = false;
 
-    const step = (idx: number) => {
-      if (idx >= queue.length) {
-        setPassiveHighlight(null);
-        setActiveProjectile(null);
-        setIsAnimating(false);
-        onComplete?.();
-        return;
-      }
+    try {
+      for (let i = 0; i < steps.length; i += 1) {
+        if (activeRunIdRef.current !== runId) return;
+        const step = steps[i];
+        const isLastStep = i === steps.length - 1;
 
-      const ev = queue[idx];
-      const sourceUid = ev.sourceUid ?? ev.targetUid;
-      const badge =
-        ev.badge ??
-        (ev.kind === 'synergy'
-          ? 'SINERGIA'
-          : ev.kind === 'shield' || ev.kind === 'shield_break'
-          ? 'ESCUDO'
-          : ev.kind === 'keyword'
-          ? 'INVESTIDA'
-          : 'PASSIVA');
+        // === BATIDA 1: ATIVAÇÃO (450ms; 120ms em reduced-motion) ===
+        // Origem faz scale-up + aura pulsante + pílula. Alvos permanecem intactos (sem flash/shake/número).
+        setActiveProjectiles([]);
+        setActiveSelfChannels([]);
+        setShakingMap({});
+        setArenaShaking(false);
+        setPassivePopups([]);
+        setPassiveHighlight({
+          sourceUid: step.sourceUid,
+          pillLabel: step.pillLabel,
+          effectType: step.effectType,
+          phase: 'activation',
+        });
 
-      // Phase A: Source card highlight + short badge (~190ms)
-      setPassiveHighlight({ sourceUid, badge, tone: ev.tone });
+        const okAfterActivation = await waitAnim(activationMs, runId);
+        if (!okAfterActivation) return;
 
-      const fromPt =
-        sourceUid !== ev.targetUid ? measureUnitCenter(battlefieldRef.current, sourceUid) : null;
-      const toPt =
-        sourceUid !== ev.targetUid ? measureUnitCenter(battlefieldRef.current, ev.targetUid) : null;
+        // === BATIDA 2: VIAGEM DO GOLPE / EFEITO (350ms; 0ms em reduced-motion) ===
+        const liveBeforeTravel = snapshotUnitCenters(battlefieldRef.current);
+        const resolvePoint = (uid: string): Point2D | null =>
+          liveBeforeTravel.get(uid) ?? options.preSnapshot?.get(uid) ?? null;
 
-      if (fromPt && toPt) {
-        // Phase B: Directional projectile/beam before impact (~210ms)
-        scheduleAnim(() => {
-          const projId = animSeqRef.current++;
-          setActiveProjectile({ id: projId, from: fromPt, to: toPt, tone: ev.tone });
-          scheduleAnim(() => {
-            setActiveProjectile((curr) => (curr?.id === projId ? null : curr));
-            spawnImpact(ev.targetUid, ev.tone, {
-              point: toPt,
-              shieldBroken: ev.shieldBroken,
-              killed: ev.killed,
-            });
-            if (ev.tone === 'damage' || ev.shieldBroken) {
-              setShakingUid(ev.targetUid);
-              scheduleAnim(() => setShakingUid(null), 220);
-            }
-            scheduleAnim(() => step(idx + 1), 170);
-          }, 210);
-        }, 180);
-      } else {
-        // Self/aura passive: brief pulse + impact glow
-        scheduleAnim(() => {
-          spawnImpact(ev.targetUid, ev.tone, {
-            shieldBroken: ev.shieldBroken,
-            killed: ev.killed,
+        const fromPt = resolvePoint(step.sourceUid);
+        if (travelMs > 0) {
+          setPassiveHighlight({
+            sourceUid: step.sourceUid,
+            pillLabel: step.pillLabel,
+            effectType: step.effectType,
+            phase: 'travel',
           });
-          scheduleAnim(() => step(idx + 1), 180);
-        }, 180);
-      }
-    };
 
-    step(0);
+          let hasTravelVisual = false;
+
+          if (step.isSelfTarget) {
+            if (fromPt) {
+              hasTravelVisual = true;
+              const chanId = animSeqRef.current++;
+              setActiveSelfChannels([
+                { id: chanId, point: fromPt, effectType: step.effectType },
+              ]);
+            }
+          } else if (fromPt) {
+            const validTargets = step.targets
+              .map((target) => ({ target, toPt: resolvePoint(target.targetUid) }))
+              .filter(
+                (entry): entry is { target: PassiveAnimationStep['targets'][number]; toPt: Point2D } =>
+                  Boolean(entry.toPt)
+              );
+
+            if (validTargets.length > 0) {
+              hasTravelVisual = true;
+              const fanProjectiles: ProjectileVisual[] = validTargets.map(
+                ({ toPt }, fanIdx) => ({
+                  id: animSeqRef.current++,
+                  arc: computeProjectileArc(fromPt, toPt, fanIdx, validTargets.length),
+                  effectType: step.effectType,
+                  travelMs,
+                })
+              );
+              // Para AoE, todos os projéteis disparam simultaneamente em leque
+              setActiveProjectiles(fanProjectiles);
+            }
+          }
+
+          if (hasTravelVisual) {
+            const okAfterTravel = await waitAnim(travelMs, runId);
+            if (!okAfterTravel) return;
+          }
+          setActiveProjectiles([]);
+          setActiveSelfChannels([]);
+        }
+
+        // === BATIDA 3: IMPACTO (400ms; 180ms em reduced-motion) ===
+        // Mede os centros dos alvos antes de aplicar a atualização (garante VFX mesmo se o alvo morrer!)
+        const liveBeforeImpact = snapshotUnitCenters(battlefieldRef.current);
+        const resolveImpactPoint = (uid: string): Point2D | null =>
+          liveBeforeImpact.get(uid) ??
+          liveBeforeTravel.get(uid) ??
+          options.preSnapshot?.get(uid) ??
+          null;
+
+        const targetPoints = new Map<string, Point2D>();
+        for (const t of step.targets) {
+          const pt = resolveImpactPoint(t.targetUid);
+          if (pt) targetPoints.set(t.targetUid, pt);
+        }
+
+        setPassiveHighlight({
+          sourceUid: step.sourceUid,
+          pillLabel: step.pillLabel,
+          effectType: step.effectType,
+          phase: 'impact',
+        });
+
+        // Aplica atualização visual/estado exatamente no impacto
+        if (isLastStep && options.commitFinalOnLastImpact && options.finalMatch) {
+          setMatch(options.finalMatch);
+          finalCommitted = true;
+        } else if (options.onStepImpact) {
+          options.onStepImpact(step, i);
+        }
+
+        // Som contextual leve no impacto
+        if (step.effectType === 'damage') {
+          soundFx.playAttackHit(step.pillLabel.includes('SINERGIA'));
+        } else if (step.effectType === 'heal') {
+          soundFx.playHeal();
+        } else {
+          soundFx.playCardFlip(step.effectType === 'shield');
+        }
+
+        // Flash, shake, quebra de escudo/destruição e número flutuante nos alvos
+        const nextShakes: Record<string, 'hard' | 'soft'> = {};
+        const nextPopups: PassivePopupVisual[] = [];
+        let shouldShakeArena = false;
+
+        for (const t of step.targets) {
+          const pt = targetPoints.get(t.targetUid) ?? null;
+          if (pt) {
+            spawnImpact(t.targetUid, t.tone, {
+              point: pt,
+              effectType: t.shieldBroken ? 'shield' : step.effectType,
+              shieldBroken: t.shieldBroken,
+              killed: t.killed,
+              durationMs: impactMs,
+            });
+            nextPopups.push({
+              id: animSeqRef.current++,
+              point: clampPopupPoint(battlefieldRef.current, pt),
+              text: t.text,
+              tone: t.tone,
+              effectType: step.effectType,
+            });
+          }
+          if (!prefersReducedMotion) {
+            const isHardHit = step.effectType === 'damage' || t.shieldBroken || t.killed;
+            nextShakes[t.targetUid] = isHardHit ? 'hard' : 'soft';
+            if (step.effectType === 'damage' && (step.isAoe || t.killed)) {
+              shouldShakeArena = true;
+            }
+          }
+        }
+
+        setShakingMap(nextShakes);
+        if (shouldShakeArena) {
+          setArenaShaking(true);
+        }
+        setPassivePopups(nextPopups);
+
+        const okAfterImpact = await waitAnim(impactMs, runId);
+        if (!okAfterImpact) return;
+
+        setShakingMap({});
+        setArenaShaking(false);
+        setPassivePopups([]);
+      }
+
+      if (activeRunIdRef.current === runId && options.finalMatch && !finalCommitted) {
+        setMatch(options.finalMatch);
+        finalCommitted = true;
+      }
+    } finally {
+      if (activeRunIdRef.current === runId) {
+        if (options.finalMatch && !finalCommitted) {
+          setMatch(options.finalMatch);
+        }
+        setPassiveHighlight(null);
+        setActiveProjectiles([]);
+        setActiveSelfChannels([]);
+        setActiveImpacts([]);
+        setPassivePopups([]);
+        setShakingMap({});
+        setArenaShaking(false);
+        setAnimatingLock(false);
+      }
+    }
   };
 
   const runAttackSequence = (
-    currentMatch: HearthstoneMatchState,
+    currentMatch: ArenaMatchState,
     attackerUid: string,
     target: AttackTarget,
     side: 'player' | 'enemy'
   ) => {
+    if (isAnimatingRef.current) return;
+    const runId = ++activeRunIdRef.current;
     const oppSide = side === 'player' ? 'enemy' : 'player';
     const targetUid = target.type === 'hero' ? `${oppSide}_hero` : target.uid;
     const fromPt = measureUnitCenter(battlefieldRef.current, attackerUid);
@@ -772,17 +1344,20 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
       ? getSynergyAtkBonus(attackerObj, currentMatch[side].board, true) > 0
       : false;
 
-    setIsAnimating(true);
+    setAnimatingLock(true);
+    setSelectedHandUid(null);
     setSelectedAttackerUid(null);
 
     // 1. Anticipation (slight pullback away from target)
     setAttackMotion({ attackerUid, phase: 'windup', dx: -dx * 0.14, dy: -dy * 0.14 });
 
     scheduleAnim(() => {
+      if (activeRunIdRef.current !== runId) return;
       // 2. Lunge rapidly toward target
       setAttackMotion({ attackerUid, phase: 'lunge', dx, dy });
 
       scheduleAnim(() => {
+        if (activeRunIdRef.current !== runId) return;
         // 3. Impact: commit engine state right on contact (zero HP/shield/death desync!)
         const nextMatch = executeAttack(currentMatch, attackerUid, target);
         const newEvents = nextMatch.recentEvents.filter((ev) => ev.id > lastEventIdRef.current);
@@ -793,12 +1368,41 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           );
         }
 
-        soundFx.playAttackHit(hasSynergyAtk);
-        setMatch(nextMatch);
-
         const defEvent = newEvents.find((ev) => ev.targetUid === targetUid);
         const atkEvent = newEvents.find((ev) => ev.targetUid === attackerUid && ev.kind !== 'passive');
         const killPassives = newEvents.filter((ev) => ev.kind === 'passive');
+        const killSteps = buildPassiveAnimationSteps(killPassives);
+
+        if (killSteps.length > 0) {
+          registerSuppressedEvents(killSteps.flatMap((s) => s.eventIds));
+        }
+
+        // Se houve passiva de abate (ex.: Erick Gordão +1 ATQ), mantém o ATQ pré-buff até a Batida 3 da passiva
+        const contactMatch: ArenaMatchState =
+          killSteps.length > 0
+            ? {
+                ...nextMatch,
+                player: {
+                  ...nextMatch.player,
+                  board: nextMatch.player.board.map((m) =>
+                    killSteps.some((s) => s.sourceUid === m.uid)
+                      ? { ...m, attack: Math.max(0, m.attack - 1) }
+                      : m
+                  ),
+                },
+                enemy: {
+                  ...nextMatch.enemy,
+                  board: nextMatch.enemy.board.map((m) =>
+                    killSteps.some((s) => s.sourceUid === m.uid)
+                      ? { ...m, attack: Math.max(0, m.attack - 1) }
+                      : m
+                  ),
+                },
+              }
+            : nextMatch;
+
+        soundFx.playAttackHit(hasSynergyAtk);
+        setMatch(contactMatch);
 
         if (toPt) {
           spawnImpact(targetUid, defEvent?.tone ?? 'damage', {
@@ -815,28 +1419,40 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           });
         }
 
-        setShakingUid(targetUid);
-        setArenaShaking(true);
+        if (!detectPrefersReducedMotion()) {
+          setShakingMap({ [targetUid]: 'hard' });
+          setArenaShaking(true);
+        }
         setAttackMotion({ attackerUid, phase: 'recover', dx: 0, dy: 0 });
 
         scheduleAnim(() => {
-          setShakingUid(null);
+          if (activeRunIdRef.current !== runId) return;
+          setShakingMap({});
           setArenaShaking(false);
           setAttackMotion(null);
 
-          if (killPassives.length > 0) {
-            runPassiveQueue(killPassives);
+          if (killSteps.length > 0) {
+            void runPassiveSteps(killSteps, {
+              finalMatch: nextMatch,
+              commitFinalOnLastImpact: true,
+              runId,
+            });
           } else {
-            setIsAnimating(false);
+            setAnimatingLock(false);
           }
         }, 210);
       }, 145);
     }, 105);
   };
 
-  const applyPlayHandCardWithAnim = (currentMatch: HearthstoneMatchState, handUid: string) => {
-    soundFx.playCardFlip();
+  const applyPlayHandCardWithAnim = (currentMatch: ArenaMatchState, handUid: string) => {
+    if (isAnimatingRef.current) return;
+    const playedHandCard = currentMatch[currentMatch.activeSide].hand.find(
+      (c) => c.uid === handUid
+    );
     const nextMatch = playHandCard(currentMatch, handUid);
+    if (nextMatch === currentMatch) return;
+
     const newEvents = nextMatch.recentEvents.filter((ev) => ev.id > lastEventIdRef.current);
     if (nextMatch.recentEvents.length > 0) {
       lastEventIdRef.current = Math.max(
@@ -844,14 +1460,121 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         nextMatch.recentEvents[nextMatch.recentEvents.length - 1].id
       );
     }
-    setMatch(nextMatch);
-    if (newEvents.length > 0) {
-      // Wait 1 brief frame so the newly summoned card is mounted before measuring its rect
-      scheduleAnim(() => runPassiveQueue(newEvents), 45);
+
+    const accessoryEvents = newEvents.filter((ev) => ev.kind === 'accessory');
+    if (accessoryEvents.length > 0) {
+      const runId = ++activeRunIdRef.current;
+      const isSynergy = accessoryEvents.some((ev) => ev.tone === 'synergy');
+      const prefersReducedMotion = detectPrefersReducedMotion();
+      const totalDurationMs = prefersReducedMotion
+        ? ACCESSORY_OVERLAY_REDUCED_MS
+        : ACCESSORY_OVERLAY_DURATION_MS;
+      const commitDelayMs = prefersReducedMotion ? 100 : 340;
+      const side = currentMatch.activeSide;
+
+      setAnimatingLock(true);
+      setSelectedHandUid(null);
+      setSelectedAttackerUid(null);
+      if (isSynergy) {
+        soundFx.playVictory();
+      } else {
+        soundFx.playRarityChime('rara');
+      }
+
+      // Immediately reflect card leaving hand & mana spent while dramatic overlay opens
+      setMatch({
+        ...currentMatch,
+        [side]: {
+          ...currentMatch[side],
+          mana: nextMatch[side].mana,
+          hand: nextMatch[side].hand,
+        },
+      });
+
+      setAccessoryActivation({
+        id: animSeqRef.current++,
+        cardName: playedHandCard?.name ?? 'Amizade',
+        passiveName: playedHandCard?.passiveName ?? 'Em nome da AMIZAAAAAAAADE!',
+        imageUrl: playedHandCard?.card?.imageUrl ?? '/cards/amizade.webp',
+        isSynergy,
+        side,
+        summaryText: isSynergy
+          ? 'Yago & Victor: +2/+2 e Escudo!'
+          : '+1/+1 em todos os aliados!',
+      });
+
+      scheduleAnim(() => {
+        if (activeRunIdRef.current !== runId) return;
+        setMatch(nextMatch);
+        if (!prefersReducedMotion) {
+          const shakes: Record<string, 'hard' | 'soft'> = {};
+          for (const ev of accessoryEvents) {
+            shakes[ev.targetUid] = 'soft';
+          }
+          setShakingMap(shakes);
+        }
+      }, commitDelayMs);
+
+      scheduleAnim(() => {
+        if (activeRunIdRef.current !== runId) return;
+        setShakingMap({});
+        setAccessoryActivation(null);
+        setAnimatingLock(false);
+      }, totalDurationMs);
+      return;
     }
+
+    soundFx.playCardFlip();
+
+    const steps = buildPassiveAnimationSteps(newEvents);
+    if (steps.length === 0) {
+      setMatch(nextMatch);
+      return;
+    }
+
+    const runId = ++activeRunIdRef.current;
+    setAnimatingLock(true);
+    setSelectedHandUid(null);
+    setSelectedAttackerUid(null);
+    registerSuppressedEvents(steps.flatMap((s) => s.eventIds));
+
+    // Captura rects dos alvos antes da atualização para suportar abates por passiva (ex.: AoE)
+    const preSnapshot = snapshotUnitCenters(battlefieldRef.current);
+    const interimState = buildPrePassivePlayState(currentMatch, nextMatch, handUid, steps);
+    setMatch(interimState);
+
+    // Aguarda um respiro curto para a carta recém-baixada montar no DOM antes de medir seu centro
+    scheduleAnim(() => {
+      if (activeRunIdRef.current !== runId) return;
+      void runPassiveSteps(steps, {
+        finalMatch: nextMatch,
+        preSnapshot,
+        commitFinalOnLastImpact: true,
+        runId,
+        onStepImpact: (step) => {
+          // Ex.: Renan Criador ganha Escudo no Passo 1 antes do leque AoE no Passo 2
+          if (step.grantsSelfShield) {
+            setMatch((prev) => {
+              if (!prev) return prev;
+              const side = currentMatch.activeSide;
+              return {
+                ...prev,
+                [side]: {
+                  ...prev[side],
+                  board: prev[side].board.map((m) =>
+                    m.uid === step.sourceUid ? { ...m, shield: true } : m
+                  ),
+                },
+              };
+            });
+          }
+        },
+      });
+    }, PASSIVE_ANIM_TIMINGS.MOUNT_SETTLE_MS);
   };
 
-  const applyEndTurnWithAnim = (currentMatch: HearthstoneMatchState) => {
+  const applyEndTurnWithAnim = (currentMatch: ArenaMatchState) => {
+    if (isAnimatingRef.current) return;
     const nextMatch = endTurn(currentMatch);
     const newEvents = nextMatch.recentEvents.filter((ev) => ev.id > lastEventIdRef.current);
     if (nextMatch.recentEvents.length > 0) {
@@ -860,10 +1583,55 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         nextMatch.recentEvents[nextMatch.recentEvents.length - 1].id
       );
     }
-    setMatch(nextMatch);
-    if (newEvents.length > 0) {
-      runPassiveQueue(newEvents);
+
+    const steps = buildPassiveAnimationSteps(newEvents);
+    if (steps.length === 0) {
+      setMatch(nextMatch);
+      return;
     }
+
+    const runId = ++activeRunIdRef.current;
+    const endingSide = currentMatch.activeSide;
+    setAnimatingLock(true);
+    setSelectedHandUid(null);
+    setSelectedAttackerUid(null);
+    registerSuppressedEvents(steps.flatMap((s) => s.eventIds));
+    const preSnapshot = snapshotUnitCenters(battlefieldRef.current);
+
+    // Mantém o turno atual visível durante as passivas de fim de turno e aplica a cura visual no impacto;
+    // somente ao terminar o último impacto confirma nextMatch (troca de turno, mana e compra).
+    void runPassiveSteps(steps, {
+      finalMatch: nextMatch,
+      preSnapshot,
+      commitFinalOnLastImpact: false,
+      runId,
+      onStepImpact: (step) => {
+        if (step.effectType !== 'heal') return;
+        setMatch((prev) => {
+          if (!prev) return prev;
+          let nextSideState = prev[endingSide];
+          for (const t of step.targets) {
+            if (t.targetUid === `${endingSide}_hero`) {
+              nextSideState = {
+                ...nextSideState,
+                heroHp: Math.min(nextSideState.maxHeroHp, nextSideState.heroHp + 1),
+              };
+            } else {
+              nextSideState = {
+                ...nextSideState,
+                board: nextSideState.board.map((m) =>
+                  m.uid === t.targetUid ? { ...m, hp: Math.min(m.maxHp, m.hp + 1) } : m
+                ),
+              };
+            }
+          }
+          return {
+            ...prev,
+            [endingSide]: nextSideState,
+          };
+        });
+      },
+    });
   };
 
   useEffect(() => {
@@ -874,6 +1642,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   }, [match, onBattleActiveChange, selectedPreset]);
 
   useEffect(() => () => {
+    activeRunIdRef.current += 1;
     clearCoinTimers();
     clearAnimTimers();
   }, []);
@@ -902,12 +1671,27 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
       .filter((e): e is DeckCardEntry => Boolean(e));
 
     if (entries.length > 0) return entries;
-    return catalog.slice(0, 3).map((card) => ({ card, stage: 1 }));
+    return catalog
+      .filter((c) => c.cardKind !== 'acessorio')
+      .slice(0, 3)
+      .map((card) => ({ card, stage: 1 }));
   }, [activeDeckIds, catalog, inventory]);
 
-  // Trigger win/loss resolution when match.winner appears
+  const playerAccessoryEntry = useMemo<DeckCardEntry | null>(() => {
+    const validAccessoryId = sanitizeAccessoryId(
+      activeDeck?.accessoryCardId ?? null,
+      inventory,
+      catalog
+    );
+    if (!validAccessoryId) return null;
+    const card = catalog.find((c) => c.id === validAccessoryId);
+    if (!card) return null;
+    return { card, stage: inventory[validAccessoryId]?.stage ?? 1 };
+  }, [activeDeck?.accessoryCardId, catalog, inventory]);
+
+  // Trigger win/loss resolution when match.winner appears (after pending impact animations finish)
   useEffect(() => {
-    if (!match?.winner || !selectedPreset || outcomeSubmittedRef.current) return;
+    if (!match?.winner || !selectedPreset || isAnimating || outcomeSubmittedRef.current) return;
     outcomeSubmittedRef.current = true;
     const won = match.winner === 'player';
     if (won) soundFx.playVictory();
@@ -929,7 +1713,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         unlockedCreatorSerial: res.unlockedCreatorSerial,
       });
     });
-  }, [match?.turnNumber, match?.winner, onFinishBattle, selectedPreset]);
+  }, [isAnimating, match?.turnNumber, match?.winner, onFinishBattle, selectedPreset]);
 
   // Step-by-step PvE AI loop (waits for coin toss and active animations)
   useEffect(() => {
@@ -944,6 +1728,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     }
 
     const timer = window.setTimeout(() => {
+      if (isAnimatingRef.current) return;
       const action = chooseNextAiAction(match);
       if (action.type === 'play_card') {
         applyPlayHandCardWithAnim(match, action.handUid);
@@ -981,8 +1766,9 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     setActiveSynergyTooltip(null);
 
     const enemyCards = buildEnemyDeck(preset, catalog);
-    const created = createHearthstoneMatch({
+    const created = createArenaMatch({
       playerCards: playerDeckEntries,
+      playerAccessory: playerAccessoryEntry,
       enemyCards,
     });
     setMatch(created);
@@ -1034,10 +1820,10 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   // === LOBBY SCREEN ===
   if (!selectedPreset || !match) {
     return (
-      <section aria-label="Arena Hearthstone" className="w-full max-w-6xl mx-auto space-y-4">
+      <section aria-label="Arena de Batalha" className="w-full max-w-6xl mx-auto space-y-4">
         <div className="flex items-center justify-between gap-3">
           <h1 className="font-display text-xl sm:text-2xl font-bold text-[#F6E2A5]">
-            Arena Hearthstone
+            Arena de Batalha
           </h1>
           <span className="font-mono-num text-xs text-slate-400">
             PvE {clearedPveIds.length}/{OPPONENT_PRESETS.length} · 20 HP
@@ -1114,6 +1900,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                 {savedDecks.map((deck) => (
                   <option key={deck.id} value={deck.id}>
                     {deck.name} · {deck.cardIds.length}/{MAX_DECK_SIZE}
+                    {deck.accessoryCardId ? ' + Acessório' : ''}
                   </option>
                 ))}
               </select>
@@ -1273,7 +2060,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     );
   }
 
-  // === ACTIVE 100dvh VERTICAL HEARTHSTONE BATTLEFIELD ===
+  // === ACTIVE 100dvh VERTICAL ARENA BATTLEFIELD ===
   const isCoinTossing = coinTossPhase !== 'done';
   const isPlayerTurn =
     !isCoinTossing && !isAnimating && match.activeSide === 'player' && !match.winner;
@@ -1289,22 +2076,19 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     ? match.player.hand.find((c) => c.uid === selectedHandUid) ?? null
     : null;
   const canPlaySelectedHandCard = Boolean(
-    selectedHandCard &&
-      isPlayerTurn &&
-      match.player.mana >= selectedHandCard.cost &&
-      (selectedHandCard.isCoin || match.player.board.length < MAX_BOARD_SIZE)
+    selectedHandCard && isPlayerTurn && canPlayHandCard(match.player, selectedHandCard)
   );
 
   const tryPlayHandCard = (handCard: HandCard) => {
-    if (!isPlayerTurn) return;
-    if (match.player.mana < handCard.cost) return;
-    if (!handCard.isCoin && match.player.board.length >= MAX_BOARD_SIZE) return;
+    if (!isPlayerTurn || isAnimatingRef.current) return;
+    if (!canPlayHandCard(match.player, handCard)) return;
     applyPlayHandCardWithAnim(match, handCard.uid);
     setSelectedHandUid(null);
     setSelectedAttackerUid(null);
   };
 
   const handleBoardDropTap = () => {
+    if (isAnimatingRef.current) return;
     if (!selectedHandCard) return;
     if (!canPlaySelectedHandCard) {
       setSelectedHandUid(null);
@@ -1314,18 +2098,18 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   };
 
   const handleSelectAttacker = (minion: BoardMinion) => {
-    if (!isPlayerTurn || minion.sleeping || minion.hasAttackedThisTurn) return;
+    if (!isPlayerTurn || isAnimatingRef.current || minion.sleeping || minion.hasAttackedThisTurn) return;
     setSelectedHandUid(null);
     setSelectedAttackerUid((curr) => (curr === minion.uid ? null : minion.uid));
   };
 
   const handleExecutePlayerAttack = (target: AttackTarget) => {
-    if (!isPlayerTurn || !selectedAttacker) return;
+    if (!isPlayerTurn || isAnimatingRef.current || !selectedAttacker) return;
     runAttackSequence(match, selectedAttacker.uid, target, 'player');
   };
 
   const handleEndTurn = () => {
-    if (!isPlayerTurn) return;
+    if (!isPlayerTurn || isAnimatingRef.current) return;
     setSelectedHandUid(null);
     setSelectedAttackerUid(null);
     applyEndTurnWithAnim(match);
@@ -1345,7 +2129,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         : outcome.won
         ? '🛡️ Modo Treino (Recompensa já resgatada)'
         : '⚔️ Sem recompensas na derrota';
-    const msg = `${statusEmoji} no AmigoDex — Arena Hearthstone!\n⚔️ Oponente: ${selectedPreset.name}\n⏱️ Turnos: ${outcome.turns}\n${rewardText}${serialText}`;
+    const msg = `${statusEmoji} no AmigoDex — Arena!\n⚔️ Oponente: ${selectedPreset.name}\n⏱️ Turnos: ${outcome.turns}\n${rewardText}${serialText}`;
 
     try {
       await navigator.clipboard.writeText(msg);
@@ -1363,10 +2147,19 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   const latestHeroEvent = (side: 'player' | 'enemy') =>
     [...match.recentEvents]
       .reverse()
-      .find((ev) => ev.targetUid === `${side}_hero`);
+      .find((ev) => ev.targetUid === `${side}_hero` && !suppressedEventIds.has(ev.id));
 
   const latestUnitEvent = (uid: string) =>
-    [...match.recentEvents].reverse().find((ev) => ev.targetUid === uid);
+    [...match.recentEvents]
+      .reverse()
+      .find((ev) => ev.targetUid === uid && !suppressedEventIds.has(ev.id));
+
+  const getShakeClass = (uid: string) => {
+    const mode = shakingMap[uid];
+    if (mode === 'hard') return 'arena-hit-shake';
+    if (mode === 'soft') return 'arena-soft-shake';
+    return '';
+  };
 
   const enemyHeroEvent = latestHeroEvent('enemy');
   const playerHeroEvent = latestHeroEvent('player');
@@ -1375,17 +2168,17 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     <section
       ref={battlefieldRef}
       aria-label="Campo de Batalha"
-      data-testid="hearthstone-battlefield"
+      data-testid="arena-battlefield"
       onClick={() => {
         if (selectedHandUid) setSelectedHandUid(null);
         if (selectedAttackerUid) setSelectedAttackerUid(null);
         if (activeSynergyTooltip) setActiveSynergyTooltip(null);
       }}
-      className={`h-[100dvh] w-full max-w-md mx-auto flex flex-col justify-between overflow-hidden select-none px-2.5 pt-2 pb-3 arena-hextech-bg relative ${
+      className={`h-[100dvh] w-full max-w-md mx-auto flex flex-col justify-between overflow-hidden select-none px-2.5 pt-2 pb-3 arena-board-bg relative ${
         arenaShaking ? 'arena-hit-shake' : ''
       }`}
     >
-      {/* Decorative Hextech Board Layer (lightweight SVG runes + central emblem + vignette) */}
+      {/* Decorative Arena Board Layer (lightweight SVG runes + central emblem + vignette) */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 overflow-hidden z-0"
@@ -1395,7 +2188,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           preserveAspectRatio="xMidYMid slice"
           className="absolute inset-0 w-full h-full opacity-90"
         >
-          {/* Subtle outer Hextech frame */}
+          {/* Subtle outer Arena frame */}
           <rect
             x="10"
             y="64"
@@ -1426,47 +2219,83 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           <line x1="16" y1="270" x2="96" y2="270" stroke="#C89B3C" strokeOpacity="0.18" strokeWidth="0.9" />
           <line x1="264" y1="270" x2="344" y2="270" stroke="#C89B3C" strokeOpacity="0.18" strokeWidth="0.9" />
         </svg>
-        <div className="absolute inset-0 arena-hextech-vignette" />
+        <div className="absolute inset-0 arena-board-vignette" />
       </div>
 
-      {/* 1. FAIXA TOPO: Oponente, HP Clicável, Poder e Cartas na Mão */}
+      {/* 1. FAIXA TOPO: Placa esquerda chanfrada + Filete metálico + Placa direita acoplada ao Cristal de Vida */}
       <header
         data-testid="arena-band-opponent"
-        className="h-[56px] shrink-0 rounded-xl bg-[#0D1225]/92 border border-rose-500/35 px-2 flex items-center justify-between gap-2 relative z-10 shadow-[0_6px_18px_rgba(0,0,0,0.45)]"
+        className="h-[54px] shrink-0 flex items-center justify-between gap-2 relative z-20"
       >
-        <div className="flex items-center gap-2 min-w-0">
+        {/* Filete horizontal metálico dourado/cobre unindo lateral esquerda à direita */}
+        <ArenaHorizontalFillet
+          className="absolute inset-x-8 top-1/2 -translate-y-1/2 z-0"
+          showCenterDiamond
+        />
+
+        {/* Placa esquerda chanfrada: botão voltar, nome do oponente, mão e deck */}
+        <ArenaChamferPlate
+          shape="leftWing"
+          tone="default"
+          surface="default"
+          className="relative z-10 flex-1 min-w-0 max-w-[244px] h-[48px]"
+          innerClassName="px-2 py-0.5 flex items-center gap-2 min-w-0 overflow-hidden"
+        >
+          {/* Brilho superior interno */}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-3 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#F6E2A5]/55 to-transparent"
+          />
+
           <button
             type="button"
             aria-label="Recuar da batalha"
             onClick={exitBattle}
-            className="w-8 h-8 rounded-lg bg-[#161D3A] hover:bg-[#222D56] border border-slate-700 text-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
+            className="arena-clip-chamfer-sm arena-plate-frame-subtle w-[30px] h-[30px] shrink-0 cursor-pointer transition-transform active:scale-95 group"
           >
-            <ArrowLeft className="w-4 h-4" />
+            <span className="arena-clip-chamfer-sm w-full h-full bg-[#142044] group-hover:bg-[#1E2E5E] text-[#F6E2A5] flex items-center justify-center transition-colors">
+              <ArrowLeft className="w-3.5 h-3.5" />
+            </span>
           </button>
 
-          <div className="min-w-0">
-            <p className="font-display text-xs font-bold text-[#F6E2A5] truncate">
+          <div className="min-w-0 flex-1 pr-1 flex flex-col justify-center">
+            <p className="font-display text-[11.5px] leading-[13px] font-bold text-[#F6E2A5] truncate drop-shadow-[0_1px_1px_rgba(0,0,0,0.85)]">
               {selectedPreset.name}
             </p>
-            <div className="flex items-center gap-1.5 mt-0.5">
+            <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
               {/* Enemy Hand Card-Back Icons */}
-              <div className="flex items-center gap-0.5" aria-label={`${match.enemy.hand.length} cartas na mão inimiga`}>
+              <div
+                className="flex items-center gap-[2px] shrink-0"
+                aria-label={`${match.enemy.hand.length} cartas na mão inimiga`}
+              >
                 {match.enemy.hand.slice(0, 7).map((hc) => (
                   <span
                     key={hc.uid}
-                    className="w-2.5 h-3.5 rounded-[2px] bg-gradient-to-b from-[#2A3566] to-[#131831] border border-[#C89B3C]/65"
+                    className="w-[7px] h-[11px] rounded-[1.5px] bg-gradient-to-b from-[#2A3566] to-[#131831] border border-[#C89B3C]/75 shadow-[0_1px_2px_rgba(0,0,0,0.6)]"
                   />
                 ))}
               </div>
-              <span className="font-mono-num text-[10px] text-slate-400">
-                ({match.enemy.deck.length})
-              </span>
+              <DeckCountBadge
+                count={match.enemy.deck.length}
+                testId="enemy-deck-counter"
+              />
             </div>
           </div>
-        </div>
+        </ArenaChamferPlate>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="rounded-lg bg-[#080C1C]/90 border border-sky-500/40 px-2 py-1">
+        {/* Bloco direito unificado: placa chanfrada de Poder encaixada diretamente no Cristal de Vida */}
+        <div className="relative z-10 flex items-center shrink-0">
+          <ArenaChamferPlate
+            shape="rightDock"
+            tone="default"
+            surface="deep"
+            className="relative z-10 -mr-3.5"
+            innerClassName="pl-2.5 pr-4 py-1 flex items-center justify-end min-w-[68px]"
+          >
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-2 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#F6E2A5]/45 to-transparent"
+            />
             <PowerCrystalsHud
               mana={match.enemy.mana}
               maxMana={match.enemy.maxMana}
@@ -1476,14 +2305,15 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
               testId="enemy-mana-counter"
               ariaLabel="Cristais de Poder do Oponente"
             />
-          </div>
+          </ArenaChamferPlate>
 
           <div
             data-anim-uid="enemy_hero"
-            className={`relative ${shakingUid === 'enemy_hero' ? 'arena-hit-shake' : ''}`}
+            className={`relative z-20 shrink-0 ${getShakeClass('enemy_hero')}`}
           >
-            <HeroHpDrop
+            <HeroHpGem
               hp={match.enemy.heroHp}
+              maxHp={match.enemy.maxHeroHp}
               isTargetable={validTargets.canHitHero}
               onClick={
                 validTargets.canHitHero
@@ -1494,30 +2324,87 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
               label="Herói Inimigo"
             />
             {enemyHeroEvent && (
-              <FloatingCombatBadge
-                event={enemyHeroEvent}
-                className="-bottom-3 left-1/2 -translate-x-1/2"
-              />
+              <div className="pointer-events-none absolute -bottom-3.5 left-1/2 -translate-x-1/2 z-30 tabular-nums">
+                <FloatingCombatBadge event={enemyHeroEvent} inline variant="chamfer" className="" />
+              </div>
             )}
           </div>
         </div>
       </header>
 
-      {/* 2. FAIXA CAMPO INIMIGO: Até 4 cartas em miniatura */}
+      {/* 2. FAIXA CAMPO INIMIGO: Moldura sutil + Até 4 cartas em miniatura (clicável para ataque direto quando válido) */}
       <div
         data-testid="arena-band-enemy-board"
-        className="flex-1 min-h-0 flex items-center justify-center py-1 relative z-10"
+        data-direct-target={validTargets.canHitHero ? 'true' : 'false'}
+        role={validTargets.canHitHero ? 'button' : undefined}
+        tabIndex={validTargets.canHitHero ? 0 : undefined}
+        aria-label={validTargets.canHitHero ? 'Atacar campo inimigo diretamente' : undefined}
+        onClick={(e) => {
+          if (!validTargets.canHitHero) return;
+          e.stopPropagation();
+          handleExecutePlayerAttack({ type: 'hero' });
+        }}
+        onKeyDown={(e) => {
+          if (!validTargets.canHitHero) return;
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            handleExecutePlayerAttack({ type: 'hero' });
+          }
+        }}
+        className={`flex-1 min-h-0 my-0.5 rounded-xl flex items-center justify-center py-1 transition-all relative z-10 ${
+          validTargets.canHitHero
+            ? 'bg-amber-500/10 border border-[#F6E2A5]/90 cursor-pointer arena-direct-target-gold-pulse'
+            : 'arena-field-frame'
+        }`}
       >
+        <ArenaFieldCorners accent={validTargets.canHitHero ? 'gold' : 'subtle'} />
         <BoardSynergyIndicator
           side="enemy"
           synergies={match.enemy.activeSynergies}
           activeTooltipKey={activeSynergyTooltip}
           onToggleTooltip={setActiveSynergyTooltip}
+          className="absolute left-1.5 top-1 z-20 flex items-center gap-1 flex-wrap max-w-[92%]"
         />
         {match.enemy.board.length === 0 ? (
-          <p className="text-[11px] text-slate-400/80 tracking-wide">Campo inimigo vazio</p>
+          validTargets.canHitHero ? (
+            <div className="pointer-events-none relative z-10 flex flex-col items-center justify-center gap-1 text-center px-3">
+              <ArenaChamferPlate
+                shape="md"
+                tone="gold"
+                surface="deep"
+                innerClassName="px-3 py-1 flex items-center gap-1.5"
+              >
+                <Swords className="w-3.5 h-3.5 text-[#F6E2A5]" aria-hidden="true" />
+                <span className="text-[10.5px] font-extrabold uppercase tracking-[0.12em] text-[#FFF3C4] whitespace-nowrap">
+                  Atacar Campo Inimigo
+                </span>
+              </ArenaChamferPlate>
+            </div>
+          ) : (
+            <p className="relative z-10 text-[10.5px] uppercase tracking-[0.14em] text-slate-400/70 font-medium">
+              Campo inimigo vazio
+            </p>
+          )
         ) : (
-          <div className="flex items-center justify-center gap-2 w-full">
+          <>
+            {validTargets.canHitHero && (
+              <div className="pointer-events-none absolute top-1 inset-x-0 flex justify-center z-20">
+                <ArenaChamferPlate
+                  shape="sm"
+                  tone="gold"
+                  surface="deep"
+                  shadow={false}
+                  innerClassName="px-2.5 py-0.5 flex items-center gap-1"
+                >
+                  <Swords className="w-3 h-3 text-[#F6E2A5]" aria-hidden="true" />
+                  <span className="text-[9.5px] font-extrabold uppercase tracking-widest text-[#FFF3C4]">
+                    Atacar
+                  </span>
+                </ArenaChamferPlate>
+              </div>
+            )}
+            <div className="relative z-10 flex items-center justify-center gap-2 w-full">
             <AnimatePresence>
               {match.enemy.board.map((minion) => {
                 const isTarget = validTargets.minionUids.includes(minion.uid);
@@ -1525,6 +2412,10 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                 const hasAtkBonus = getPassiveAtkBonus(minion) > 0;
                 const unitEvent = latestUnitEvent(minion.uid);
                 const isPassiveActive = passiveHighlight?.sourceUid === minion.uid;
+                const passiveStyle =
+                  isPassiveActive && passiveHighlight
+                    ? PASSIVE_EFFECT_STYLES[passiveHighlight.effectType]
+                    : null;
                 const motionState =
                   attackMotion?.attackerUid === minion.uid ? attackMotion : null;
 
@@ -1543,7 +2434,9 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                           ? 1.1
                           : 1
                         : isPassiveActive
-                        ? 1.08
+                        ? passiveHighlight?.phase === 'activation'
+                          ? 1.1
+                          : 1.05
                         : isTarget
                         ? 1.04
                         : 1,
@@ -1604,10 +2497,10 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                     data-taunt={minion.taunt ? 'true' : 'false'}
                     data-charge={minion.charge ? 'true' : 'false'}
                     className={`relative w-[78px] min-[390px]:w-[82px] aspect-[3/3.9] rounded-xl bg-[#0B1024] border-2 flex flex-col overflow-visible transition-shadow ${
-                      shakingUid === minion.uid ? 'arena-hit-shake' : ''
+                      getShakeClass(minion.uid)
                     } ${
-                      isPassiveActive
-                        ? 'border-[#F6E2A5] ring-2 ring-amber-300/85 shadow-[0_0_20px_rgba(246,226,165,0.75)]'
+                      isPassiveActive && passiveStyle
+                        ? passiveStyle.cardHighlightClass
                         : isTarget
                         ? 'border-rose-400 shadow-[0_0_16px_rgba(244,63,94,0.85)] cursor-pointer'
                         : minion.shield
@@ -1617,15 +2510,16 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                         : 'border-slate-600/80'
                     }`}
                   >
-                    {isPassiveActive && passiveHighlight && (
+                    {isPassiveActive && passiveHighlight && passiveStyle && (
                       <>
                         <div
                           aria-hidden="true"
-                          className="arena-passive-aura pointer-events-none absolute -inset-1 z-10 rounded-[13px] border border-[#F6E2A5]/90"
+                          style={passiveStyle.auraStyle}
+                          className="arena-passive-aura pointer-events-none absolute -inset-1.5 z-10 rounded-[14px] border-2"
                         />
                         <PassiveActivationBadge
-                          badge={passiveHighlight.badge}
-                          tone={passiveHighlight.tone}
+                          badge={passiveHighlight.pillLabel}
+                          effectType={passiveHighlight.effectType}
                         />
                       </>
                     )}
@@ -1672,6 +2566,34 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
 
                     <div className="flex-1 rounded-t-[9px] overflow-hidden relative">
                       <CardArtwork card={minion.card} priority />
+                      {minion.appliedAccessories?.includes('amizade_rara') && (
+                        <>
+                          <img
+                            src="/cards/amizade.webp"
+                            alt=""
+                            aria-hidden="true"
+                            className={`pointer-events-none absolute inset-0 w-full h-full object-cover object-center mix-blend-screen ${
+                              minion.appliedAccessorySynergy ? 'opacity-30' : 'opacity-25'
+                            }`}
+                          />
+                          <span
+                            title={
+                              minion.appliedAccessorySynergy
+                                ? 'Amizade · Sinergia Yago + Victor'
+                                : 'Acessório Amizade ativo'
+                            }
+                            aria-label="Acessório Amizade ativo"
+                            data-testid={`minion-accessory-badge-${minion.uid}`}
+                            className={`pointer-events-none absolute bottom-1 right-1 z-10 w-4 h-4 rounded-full flex items-center justify-center border shadow ${
+                              minion.appliedAccessorySynergy
+                                ? 'bg-amber-950/90 border-[#FDE68A] text-[#FDE68A] shadow-[0_0_6px_rgba(253,230,138,0.85)]'
+                                : 'bg-sky-950/90 border-sky-300/80 text-sky-200'
+                            }`}
+                          >
+                            <Heart className="w-2.5 h-2.5 fill-current" />
+                          </span>
+                        </>
+                      )}
                       <div className="absolute inset-0 bg-gradient-to-t from-[#070A16] via-transparent to-transparent" />
                     </div>
 
@@ -1704,28 +2626,41 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                 );
               })}
             </AnimatePresence>
-          </div>
+            </div>
+          </>
         )}
       </div>
 
-      {/* 3. FAIXA CENTRAL: Divisor Hextech + Indicador de Turno + ENCERRAR TURNO */}
+      {/* 3. FAIXA CENTRAL: Trilho metálico horizontal + Placa de Turno + Botão metálico ENCERRAR TURNO */}
       <div
         data-testid="arena-band-center"
-        className="h-[42px] shrink-0 flex items-center justify-between gap-2 relative z-10 px-1"
+        className="h-[40px] shrink-0 flex items-center justify-between gap-2 relative z-20 px-0.5"
       >
-        <div className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-[1px] bg-gradient-to-r from-transparent via-[#C89B3C]/55 to-transparent" />
+        <ArenaCenterRail isPlayerTurn={match.activeSide === 'player'} />
 
-        <div className="relative z-10 flex items-center gap-1.5 rounded-full bg-[#0C1226] border border-[#C89B3C]/45 px-2.5 py-1">
+        <ArenaChamferPlate
+          shape="md"
+          tone={match.activeSide === 'player' ? 'default' : 'rose'}
+          surface="deep"
+          className="relative z-10 h-[30px] ml-2"
+          innerClassName="px-2.5 flex items-center gap-1.5"
+        >
           <span
-            className={`w-2 h-2 rounded-full ${
-              isPlayerTurn ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-rose-400 animate-pulse'
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              match.activeSide === 'player'
+                ? isAnimating
+                  ? 'bg-amber-300 animate-pulse shadow-[0_0_8px_#FBBF24]'
+                  : 'bg-emerald-400 animate-pulse shadow-[0_0_8px_#34d399]'
+                : 'bg-rose-400 animate-pulse shadow-[0_0_8px_#FB7185]'
             }`}
           />
-          <span className="text-[11px] font-bold tracking-wider uppercase text-[#F6E2A5]">
-            {isPlayerTurn ? 'SEU TURNO' : 'TURNO INIMIGO'}
+          <span className="text-[10.5px] font-bold tracking-wider uppercase text-[#F6E2A5] whitespace-nowrap">
+            {match.activeSide === 'player' ? 'SEU TURNO' : 'TURNO INIMIGO'}
           </span>
-          <span className="font-mono-num text-[10px] text-slate-400">T{match.turnNumber}</span>
-        </div>
+          <span className="font-mono-num text-[9.5px] text-slate-400 leading-none">
+            T{match.turnNumber}
+          </span>
+        </ArenaChamferPlate>
 
         <button
           type="button"
@@ -1735,17 +2670,33 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
             e.stopPropagation();
             handleEndTurn();
           }}
-          className={`relative z-10 h-8 rounded-lg px-3 font-bold text-[11px] uppercase tracking-wider cursor-pointer transition-all disabled:opacity-45 disabled:cursor-not-allowed ${
+          className={`relative z-10 mr-2 h-[32px] cursor-pointer transition-all active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed ${
             isPlayerTurn && !hasActionsLeft
-              ? 'bg-[#F6E2A5] text-[#070913] border border-[#FFF5D6] ring-2 ring-[#F6E2A5]/60 shadow-[0_0_18px_rgba(246,226,165,0.85)]'
-              : 'bg-[#172142] hover:bg-[#22305C] text-[#F6E2A5] border border-[#C89B3C]/70'
+              ? 'drop-shadow-[0_0_12px_rgba(246,226,165,0.72)]'
+              : 'arena-plate-shadow'
           }`}
         >
-          Encerrar Turno
+          <span
+            className={`arena-clip-chamfer-md block w-full h-full ${
+              isPlayerTurn && !hasActionsLeft
+                ? 'arena-plate-frame-gold'
+                : 'arena-plate-frame'
+            }`}
+          >
+            <span
+              className={`arena-clip-chamfer-md flex items-center justify-center w-full h-full px-3.5 font-bold text-[10.5px] uppercase tracking-wider whitespace-nowrap transition-colors ${
+                isPlayerTurn && !hasActionsLeft
+                  ? 'arena-plate-surface-gold text-[#070913]'
+                  : 'arena-plate-surface text-[#F6E2A5] hover:brightness-125'
+              }`}
+            >
+              Encerrar Turno
+            </span>
+          </span>
         </button>
       </div>
 
-      {/* 4. FAIXA CAMPO ALIADO: Até 4 cartas + dropzone 2º toque */}
+      {/* 4. FAIXA CAMPO ALIADO: Moldura sutil + Até 4 cartas + dropzone 2º toque */}
       <div
         data-testid="arena-band-player-board"
         onClick={(e) => {
@@ -1754,26 +2705,44 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
             handleBoardDropTap();
           }
         }}
-        className={`flex-1 min-h-0 rounded-xl flex flex-col items-center justify-center py-1 transition-all relative z-10 ${
+        className={`flex-1 min-h-0 my-0.5 rounded-xl flex flex-col items-center justify-center py-1 transition-all relative z-10 ${
           canPlaySelectedHandCard
-            ? 'bg-sky-500/12 border-2 border-dashed border-sky-400/80 shadow-[inset_0_0_24px_rgba(56,189,248,0.18)] cursor-pointer'
-            : ''
+            ? 'bg-sky-500/12 border border-sky-400/80 shadow-[inset_0_0_24px_rgba(56,189,248,0.18)] cursor-pointer'
+            : 'arena-field-frame'
         }`}
       >
+        <ArenaFieldCorners accent={canPlaySelectedHandCard ? 'cyan' : 'subtle'} />
+        <BoardSynergyIndicator
+          side="player"
+          synergies={match.player.activeSynergies}
+          activeTooltipKey={activeSynergyTooltip}
+          onToggleTooltip={setActiveSynergyTooltip}
+          className="absolute left-1.5 bottom-1 z-20 flex items-center gap-1 flex-wrap max-w-[92%]"
+        />
         {canPlaySelectedHandCard && (
           <div className="pointer-events-none absolute top-1.5 inset-x-0 flex justify-center z-20">
-            <span className="rounded-full bg-sky-500/20 border border-sky-300/70 px-3 py-0.5 text-[11px] font-bold text-sky-100 shadow">
-              {selectedHandCard?.isCoin ? 'Toque no campo para ativar' : 'Toque no campo para baixar'}
-            </span>
+            <ArenaChamferPlate
+              shape="sm"
+              tone="cyan"
+              surface="cyan"
+              shadow={false}
+              innerClassName="px-3 py-0.5 flex items-center justify-center"
+            >
+              <span className="text-[10.5px] font-bold text-sky-100 whitespace-nowrap">
+                {selectedHandCard?.isCoin || (selectedHandCard && isHandCardAccessory(selectedHandCard))
+                  ? 'Toque no campo para ativar'
+                  : 'Toque no campo para baixar'}
+              </span>
+            </ArenaChamferPlate>
           </div>
         )}
 
         {match.player.board.length === 0 ? (
-          <p className="pointer-events-none text-[11px] text-slate-400/85 text-center px-4">
+          <p className="pointer-events-none relative z-10 text-[10.5px] uppercase tracking-[0.14em] text-slate-400/70 font-medium text-center px-4">
             {canPlaySelectedHandCard ? '' : 'Seu campo está vazio'}
           </p>
         ) : (
-          <div className="flex items-center justify-center gap-2 w-full">
+          <div className="relative z-10 flex items-center justify-center gap-2 w-full">
             <AnimatePresence>
               {match.player.board.map((minion) => {
                 const isReady = isPlayerTurn && !minion.sleeping && !minion.hasAttackedThisTurn;
@@ -1788,6 +2757,10 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                 const isSelected = selectedAttackerUid === minion.uid;
                 const unitEvent = latestUnitEvent(minion.uid);
                 const isPassiveActive = passiveHighlight?.sourceUid === minion.uid;
+                const passiveStyle =
+                  isPassiveActive && passiveHighlight
+                    ? PASSIVE_EFFECT_STYLES[passiveHighlight.effectType]
+                    : null;
                 const motionState =
                   attackMotion?.attackerUid === minion.uid ? attackMotion : null;
 
@@ -1806,7 +2779,9 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                           ? 1.1
                           : 1
                         : isPassiveActive
-                        ? 1.08
+                        ? passiveHighlight?.phase === 'activation'
+                          ? 1.1
+                          : 1.05
                         : isSelected
                         ? 1.07
                         : 1,
@@ -1870,10 +2845,10 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                     data-taunt={minion.taunt ? 'true' : 'false'}
                     data-charge={minion.charge ? 'true' : 'false'}
                     className={`relative w-[78px] min-[390px]:w-[82px] aspect-[3/3.9] rounded-xl bg-[#0B1024] border-2 flex flex-col overflow-visible transition-shadow ${
-                      shakingUid === minion.uid ? 'arena-hit-shake' : ''
+                      getShakeClass(minion.uid)
                     } ${
-                      isPassiveActive
-                        ? 'border-[#F6E2A5] ring-2 ring-amber-300/85 shadow-[0_0_20px_rgba(246,226,165,0.75)]'
+                      isPassiveActive && passiveStyle
+                        ? passiveStyle.cardHighlightClass
                         : isSelected
                         ? 'border-amber-300 shadow-[0_0_18px_rgba(252,211,77,0.85)] cursor-pointer'
                         : minion.shield
@@ -1885,15 +2860,16 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                         : 'border-slate-700/80'
                     }`}
                   >
-                    {isPassiveActive && passiveHighlight && (
+                    {isPassiveActive && passiveHighlight && passiveStyle && (
                       <>
                         <div
                           aria-hidden="true"
-                          className="arena-passive-aura pointer-events-none absolute -inset-1 z-10 rounded-[13px] border border-[#F6E2A5]/90"
+                          style={passiveStyle.auraStyle}
+                          className="arena-passive-aura pointer-events-none absolute -inset-1.5 z-10 rounded-[14px] border-2"
                         />
                         <PassiveActivationBadge
-                          badge={passiveHighlight.badge}
-                          tone={passiveHighlight.tone}
+                          badge={passiveHighlight.pillLabel}
+                          effectType={passiveHighlight.effectType}
                         />
                       </>
                     )}
@@ -1949,6 +2925,34 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
 
                     <div className="flex-1 rounded-t-[9px] overflow-hidden relative">
                       <CardArtwork card={minion.card} priority />
+                      {minion.appliedAccessories?.includes('amizade_rara') && (
+                        <>
+                          <img
+                            src="/cards/amizade.webp"
+                            alt=""
+                            aria-hidden="true"
+                            className={`pointer-events-none absolute inset-0 w-full h-full object-cover object-center mix-blend-screen ${
+                              minion.appliedAccessorySynergy ? 'opacity-30' : 'opacity-25'
+                            }`}
+                          />
+                          <span
+                            title={
+                              minion.appliedAccessorySynergy
+                                ? 'Amizade · Sinergia Yago + Victor'
+                                : 'Acessório Amizade ativo'
+                            }
+                            aria-label="Acessório Amizade ativo"
+                            data-testid={`minion-accessory-badge-${minion.uid}`}
+                            className={`pointer-events-none absolute bottom-1 right-1 z-10 w-4 h-4 rounded-full flex items-center justify-center border shadow ${
+                              minion.appliedAccessorySynergy
+                                ? 'bg-amber-950/90 border-[#FDE68A] text-[#FDE68A] shadow-[0_0_6px_rgba(253,230,138,0.85)]'
+                                : 'bg-sky-950/90 border-sky-300/80 text-sky-200'
+                            }`}
+                          >
+                            <Heart className="w-2.5 h-2.5 fill-current" />
+                          </span>
+                        </>
+                      )}
                       <div className="absolute inset-0 bg-gradient-to-t from-[#070A16] via-transparent to-transparent" />
                     </div>
 
@@ -1985,43 +2989,57 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         )}
       </div>
 
-      {/* 5. FAIXA BASE: Seu HP (20), Barra de Poder em Cristais Azuis e Mão em Leque */}
+      {/* 5. FAIXA BASE: Placa chanfrada ancorada ao Cristal de Vida + Contador de Deck + Mão em Leque */}
       <footer
         data-testid="arena-band-player"
-        className="min-h-[184px] shrink-0 flex flex-col justify-end gap-1 pt-1 relative z-10 overflow-visible"
+        className="min-h-[184px] shrink-0 flex flex-col justify-end gap-0.5 pt-0.5 relative z-10 overflow-visible"
       >
-        {/* Player HP + Active Synergy + Power Crystals + Compact Deck Counter Row (above card rail) */}
-        <div className="flex items-start justify-between gap-2 px-1 shrink-0 overflow-visible">
-          <div className="flex items-start gap-2.5 flex-1 min-w-0">
-            {/* Coluna esquerda: gota de Vida + delta em fluxo normal */}
-            <div className="shrink-0 flex flex-col items-center gap-1">
+        {/* Linha HUD do jogador: Bloco Cristal+Poder (esquerda) + Filete metálico + Micro-placa Deck (direita) */}
+        <div className="relative flex items-start justify-between gap-2 px-0.5 shrink-0 overflow-visible">
+          {/* Filete metálico discreto ligando a placa de Poder à micro-placa de Deck */}
+          <ArenaHorizontalFillet
+            className="absolute inset-x-10 top-[24px] z-0 opacity-75"
+            showCenterDiamond={false}
+          />
+
+          {/* Bloco visual único à esquerda: Cristal de Vida encaixado na ponta da placa chanfrada de Poder */}
+          <div className="relative z-10 flex items-start min-w-0">
+            {/* Ponta esquerda: Cristal de Vida facetado + micro-etiqueta chanfrada de delta (-N / +N) */}
+            <div className="relative z-20 shrink-0 flex flex-col items-center">
               <div
                 data-anim-uid="player_hero"
-                className={`relative shrink-0 ${
-                  shakingUid === 'player_hero' ? 'arena-hit-shake' : ''
-                }`}
+                className={`relative shrink-0 ${getShakeClass('player_hero')}`}
               >
-                <HeroHpDrop
+                <HeroHpGem
                   hp={match.player.heroHp}
+                  maxHp={match.player.maxHeroHp}
                   testId="player-hero-hp"
                   label="Seu Herói"
                 />
               </div>
-              {playerHeroEvent && (
-                <div className="pointer-events-none tabular-nums">
-                  <FloatingCombatBadge event={playerHeroEvent} inline className="" />
-                </div>
-              )}
+              <div className="h-[16px] mt-0.5 flex items-center justify-center pointer-events-none tabular-nums">
+                {playerHeroEvent && (
+                  <FloatingCombatBadge
+                    event={playerHeroEvent}
+                    inline
+                    variant="chamfer"
+                    className=""
+                  />
+                )}
+              </div>
             </div>
 
-            {/* Coluna direita: badge de sinergia ativo + linha de Poder */}
-            <div className="flex-1 min-w-0 flex flex-col gap-1">
-              <BoardSynergyIndicator
-                side="player"
-                synergies={match.player.activeSynergies}
-                activeTooltipKey={activeSynergyTooltip}
-                onToggleTooltip={setActiveSynergyTooltip}
-                className="flex items-center gap-1 flex-wrap max-w-full min-w-0 relative z-20"
+            {/* Placa angular estendendo-se para a direita a partir do Cristal */}
+            <ArenaChamferPlate
+              shape="leftDock"
+              tone="default"
+              surface="default"
+              className="relative z-10 -ml-3.5 mt-[4px] min-w-[144px] max-w-[238px]"
+              innerClassName="pl-5 pr-3 py-1.5 flex items-center min-w-0"
+            >
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-3 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#F6E2A5]/50 to-transparent"
               />
               <PowerCrystalsHud
                 mana={match.player.mana}
@@ -2029,10 +3047,11 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                 testId="player-mana-counter"
                 ariaLabel="Cristais de Poder"
               />
-            </div>
+            </ArenaChamferPlate>
           </div>
 
-          <div className="shrink-0 pt-0.5">
+          {/* Micro-placa chanfrada de Deck do jogador (direita) */}
+          <div className="relative z-10 shrink-0 mt-[8px]">
             <DeckCountBadge count={match.player.deck.length} />
           </div>
         </div>
@@ -2044,10 +3063,8 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         >
           {match.player.hand.map((hc, idx) => {
             const len = match.player.hand.length;
-            const playable =
-              isPlayerTurn &&
-              match.player.mana >= hc.cost &&
-              (hc.isCoin || match.player.board.length < MAX_BOARD_SIZE);
+            const isAccessory = isHandCardAccessory(hc);
+            const playable = isPlayerTurn && canPlayHandCard(match.player, hc);
             const isSelected = selectedHandUid === hc.uid;
             const isHovered = hoveredHandUid === hc.uid;
             const isElevated = isSelected || isHovered;
@@ -2075,9 +3092,14 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                   if (e.pointerType === 'mouse') setHoveredHandUid(hc.uid);
                 }}
                 onPointerDown={(e) => {
+                  if (isCoinTossing || isAnimating) return;
                   dragHandRef.current = { uid: hc.uid, startY: e.clientY };
                 }}
                 onPointerMove={(e) => {
+                  if (isAnimating) {
+                    dragHandRef.current = null;
+                    return;
+                  }
                   if (dragHandRef.current?.uid === hc.uid) {
                     const dy = e.clientY - dragHandRef.current.startY;
                     if (dy < -48 && playable) {
@@ -2097,7 +3119,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                 }}
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (isCoinTossing) return;
+                  if (isCoinTossing || isAnimating) return;
                   setSelectedAttackerUid(null);
                   setSelectedHandUid((curr) => (curr === hc.uid ? null : hc.uid));
                 }}
@@ -2184,21 +3206,29 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                       )}
                     </div>
 
-                    {/* Internal Bottom Stat Badges (ATK / HP) */}
-                    <div className="px-[3px] pb-[3px] pt-[1px] bg-[#0A0F20] flex items-center justify-between relative z-10 shrink-0">
-                      <span
-                        aria-label={`Ataque ${hc.attack}`}
-                        className="min-w-[18px] h-[16px] px-1 rounded-full bg-gradient-to-b from-[#E5C16C] to-[#785313] border border-[#FFF0C2] flex items-center justify-center font-mono-num text-[9.5px] font-extrabold text-white leading-none shadow-sm"
-                      >
-                        {hc.attack}
-                      </span>
-                      <span
-                        aria-label={`Vida ${hc.hp}`}
-                        className="min-w-[18px] h-[16px] px-1 rounded-full bg-red-600 border border-[#F6E2A5] flex items-center justify-center font-mono-num text-[9.5px] font-extrabold text-white leading-none shadow-sm"
-                      >
-                        {hc.hp}
-                      </span>
-                    </div>
+                    {/* Internal Bottom Stat Badges (ATK / HP) or Accessory Seal */}
+                    {isAccessory ? (
+                      <div className="px-[3px] pb-[3px] pt-[1px] bg-[#0A1328] flex items-center justify-center relative z-10 shrink-0">
+                        <span className="w-full text-center rounded-full bg-sky-950/90 border border-sky-300/70 px-1 py-[1px] text-[7.5px] font-extrabold uppercase tracking-wider text-sky-200 leading-tight truncate">
+                          Acessório
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="px-[3px] pb-[3px] pt-[1px] bg-[#0A0F20] flex items-center justify-between relative z-10 shrink-0">
+                        <span
+                          aria-label={`Ataque ${hc.attack}`}
+                          className="min-w-[18px] h-[16px] px-1 rounded-full bg-gradient-to-b from-[#E5C16C] to-[#785313] border border-[#FFF0C2] flex items-center justify-center font-mono-num text-[9.5px] font-extrabold text-white leading-none shadow-sm"
+                        >
+                          {hc.attack}
+                        </span>
+                        <span
+                          aria-label={`Vida ${hc.hp}`}
+                          className="min-w-[18px] h-[16px] px-1 rounded-full bg-red-600 border border-[#F6E2A5] flex items-center justify-center font-mono-num text-[9.5px] font-extrabold text-white leading-none shadow-sm"
+                        >
+                          {hc.hp}
+                        </span>
+                      </div>
+                    )}
                   </>
                 )}
               </div>
@@ -2207,17 +3237,31 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         </div>
       </footer>
 
-      {/* Active Combat & Passive FX Layer (GPU transform/opacity only) */}
+      {/* Active Combat & Passive FX Layer (SVG + GPU transform/opacity, pointer-events: none) */}
       <AnimatePresence>
-        {activeProjectile && <ArenaProjectileOverlay projectile={activeProjectile} />}
+        {activeProjectiles.length > 0 && (
+          <ArenaProjectileLayer
+            key={`proj-batch-${activeProjectiles[0].id}`}
+            projectiles={activeProjectiles}
+          />
+        )}
       </AnimatePresence>
+      {activeSelfChannels.map((chan) => (
+        <ArenaSelfChannelOverlay key={chan.id} channel={chan} />
+      ))}
       {activeImpacts.map((imp) => (
         <ArenaImpactOverlay key={imp.id} impact={imp} />
       ))}
+      <AnimatePresence>
+        {passivePopups.map((popup) => (
+          <PassiveFloatingNumberOverlay key={popup.id} popup={popup} />
+        ))}
+      </AnimatePresence>
+      <AccessoryActivationOverlay activation={accessoryActivation} />
 
       {/* 1º Toque na Mão -> Preview Flutuante Compacto acima da mão */}
       <AnimatePresence>
-        {selectedHandCard && !previewCard && !isCoinTossing && (
+        {selectedHandCard && !previewCard && !isCoinTossing && !isAnimating && (
           <motion.div
             key={selectedHandCard.uid}
             data-testid="hand-card-preview"
@@ -2239,6 +3283,11 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                   </p>
                   <div className="flex items-center gap-1 mt-0.5 flex-wrap">
                     <ElementCrest type={selectedHandCard.primaryType} />
+                    {isHandCardAccessory(selectedHandCard) && (
+                      <span className="rounded bg-sky-950/90 border border-sky-300/70 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-sky-200">
+                        Acessório
+                      </span>
+                    )}
                     {selectedHandCard.taunt && (
                       <span className="rounded bg-[#1D1508] border border-[#F6E2A5]/60 px-1.5 py-0.5 text-[9px] font-bold text-[#F6E2A5]">
                         Provocar
@@ -2259,7 +3308,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
-                {!selectedHandCard.isCoin && (
+                {!selectedHandCard.isCoin && !isHandCardAccessory(selectedHandCard) && (
                   <div className="flex items-center gap-1 font-mono-num text-xs font-extrabold">
                     <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-950/90 border border-[#E5C16C]/70 px-1.5 py-0.5 text-[#FDE68A]">
                       <Sword className="w-3 h-3" />
@@ -2296,10 +3345,16 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
               {canPlaySelectedHandCard
                 ? selectedHandCard.isCoin
                   ? '2º toque no campo aliado para usar (+1 Poder)'
+                  : isHandCardAccessory(selectedHandCard)
+                  ? '2º toque no campo aliado para ativar este acessório'
                   : '2º toque no campo aliado para baixar esta carta'
                 : !isPlayerTurn
                 ? 'Aguarde seu turno para jogar'
-                : !selectedHandCard.isCoin && match.player.board.length >= MAX_BOARD_SIZE
+                : isHandCardAccessory(selectedHandCard) && match.player.board.length < 1
+                ? 'Exige ao menos 1 aliado em campo para ativar'
+                : !selectedHandCard.isCoin &&
+                  !isHandCardAccessory(selectedHandCard) &&
+                  match.player.board.length >= MAX_BOARD_SIZE
                 ? 'Campo cheio (máximo de 4 cartas em mesa)'
                 : `Poder insuficiente (precisa de ${selectedHandCard.cost} Poder)`}
             </p>
@@ -2307,7 +3362,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Coin Toss Overlay (Cara ou Coroa Hextech no início da partida — travado até confirmação) */}
+      {/* Coin Toss Overlay (Cara ou Coroa no início da partida — travado até confirmação) */}
       <AnimatePresence>
         {isCoinTossing && (
           <motion.div
@@ -2352,7 +3407,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
               <div className="space-y-1.5">
                 <p className="font-display text-lg font-bold text-[#F6E2A5]">
                   {coinTossPhase === 'flipping'
-                    ? 'Cara ou Coroa Hextech...'
+                    ? 'Cara ou Coroa...'
                     : match.firstSide === 'player'
                     ? 'Você começa em 1º!'
                     : 'Inimigo começa em 1º!'}
@@ -2362,7 +3417,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                     ? 'Decidindo a ordem de turno (50/50)'
                     : match.firstSide === 'player'
                     ? '3 cartas iniciais · 1/1 Poder'
-                    : 'Você recebeu 4 cartas + Cristal Hextech (+1 Poder)'}
+                    : 'Você recebeu 4 cartas + Cristal de Poder (+1 Poder)'}
                 </p>
               </div>
 

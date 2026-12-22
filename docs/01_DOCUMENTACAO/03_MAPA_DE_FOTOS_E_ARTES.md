@@ -32,15 +32,15 @@ As artes estilizadas geradas por IA ficarão salvas depois em `03_FOTOS/geradas/
 
 *(Para não poluir os arquivos de documentação, os números de telefone não são armazenados nas fichas do projeto. Resumo atual: **15 fotos enviadas / 2 pendentes** — 100% do Tier 1 completo!)*
 
-## Direção de Arte Definida — "Hextech-TCG" (Pokémon + LoL)
+## Direção de Arte Definida — "AmigoDex" (Pokémon + LoL)
 - **Visual geral:** ilustração anime/semi-painterly colorida e vibrante, misturando dinamismo de **splash art de LoL** com composição de **carta Full Art de Pokémon TCG**.
-- **Elementos Steampunk / Hextech:** engrenagens sutis, latão/cobre envelhecido, rebites, núcleos de energia brilhantes e runas/filigranas geométricas.
+- **Elementos Steampunk / Arcanos:** engrenagens sutis, latão/cobre envelhecido, rebites, núcleos de energia brilhantes e runas/filigranas geométricas.
 - **Formato e moldura:** quinas **angulares/pontiagudas** (corte chanfrado ou pontas metálicas nos cantos, nada infantil demais), com brilho/aura acompanhando a cor do tipo elemental primário da carta.
 - **Escala por raridade (para não poluir o visual):**
   - **Comum / Incomum:** fundo mais limpo com poucos detalhes mecânicos e brilho sutil.
-  - **Rara:** iluminação dramática, partículas de energia e ornamentos Hextech mais ricos.
+  - **Rara:** iluminação dramática, partículas de energia e ornamentos metálicos/arcanos mais ricos.
   - **Épica / Mítica:** efeito holográfico/metálico (CSS *holofoil*), quinas douradas/neon e explosão de energia no fundo.
 - **Separação IA x Frontend:** a IA gera apenas a **ilustração do personagem** (sem texto, sem HP/dano/números escritos na imagem). A moldura angular, ícones elementais, nome, status e golpes são renderizados por CSS/HTML no site — assim dá para balancear cartas sem refazer arte.
 
 ### Prompt Base Sugerido (para gerar as artes)
-> *Vibrant anime-style trading card illustration inspired by Pokémon TCG full art and League of Legends Hextech splash art, dynamic pose, cel-shaded with crisp painterly highlights, rich saturated colors, glowing elemental energy aura, subtle steampunk brass gears and glowing crystal accents in the background, dramatic rim lighting, sharp angular geometric composition, faithful stylized likeness based on the reference photo, high detail, no text, no card frame, no numbers, no watermark.*
+> *Vibrant anime-style trading card illustration inspired by Pokémon TCG full art and arcane steampunk splash art, dynamic pose, cel-shaded with crisp painterly highlights, rich saturated colors, glowing elemental energy aura, subtle steampunk brass gears and glowing crystal accents in the background, dramatic rim lighting, sharp angular geometric composition, faithful stylized likeness based on the reference photo, high detail, no text, no card frame, no numbers, no watermark.*

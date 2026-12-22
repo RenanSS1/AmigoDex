@@ -25,7 +25,7 @@ import { EVOLUTION_LABELS, getNextStageInfo } from '../game/evolution';
 import type { CardDefinition, ElementType, Rarity, UserCardState } from '../game/types';
 import { DeckBuilderPanel } from './DeckBuilderPanel';
 import { ElementCrest, ElementIcon } from './ElementBadge';
-import { EvolutionLevelPips, HextechCard } from './HextechCard';
+import { EvolutionLevelPips, AmigoCard } from './AmigoCard';
 
 export type AlbumMode = 'collection' | 'decks';
 
@@ -41,7 +41,7 @@ interface AmigoDexAlbumProps {
   onStartEditingDeck: (deckId: string | null) => void;
   onSelectActiveDeck: (deckId: string) => void;
   onSaveDeck: (
-    payload: { id?: string; name: string; cardIds: string[] },
+    payload: { id?: string; name: string; cardIds: string[]; accessoryCardId?: string | null },
     setAsActive?: boolean
   ) => SavedDeck;
   onDeleteDeck: (deckId: string) => void;
@@ -388,7 +388,7 @@ export const AmigoDexAlbum: React.FC<AmigoDexAlbumProps> = ({
                   (nextInfo?.canEvolveNow || (devFreeEvolution && !card.isPromo && stage < 4));
 
                 return (
-                  <HextechCard
+                  <AmigoCard
                     key={card.id}
                     variant="showcase"
                     card={card}
@@ -559,7 +559,7 @@ export const AmigoDexAlbum: React.FC<AmigoDexAlbumProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Floating Card Inspection Overlay (Hearthstone / TCG Pocket style) */}
+      {/* Floating Card Inspection Overlay */}
       <AnimatePresence>
         {selectedCard && (
           <motion.div
@@ -598,7 +598,7 @@ export const AmigoDexAlbum: React.FC<AmigoDexAlbumProps> = ({
                 onClick={(e) => e.stopPropagation()}
                 className="pointer-events-auto relative w-full max-w-[252px] sm:max-w-[272px] mx-auto drop-shadow-[0_28px_48px_rgba(0,0,0,0.92)]"
               >
-                {/* Hextech Evolution Shockwave & Radial Particle Burst */}
+                {/* Evolution Shockwave & Radial Particle Burst */}
                 {evolvingCardId === selectedCard.id && (
                   <div
                     key={evoBurstKey}
@@ -648,7 +648,7 @@ export const AmigoDexAlbum: React.FC<AmigoDexAlbumProps> = ({
                   transition={{ duration: 3.4, repeat: Infinity, ease: 'easeInOut' }}
                   className={evolvingCardId === selectedCard.id ? 'evo-pulse-anim' : undefined}
                 >
-                  <HextechCard
+                  <AmigoCard
                     card={selectedCard}
                     stage={selectedState?.stage ?? 1}
                     copies={selectedState?.copies ?? 0}
@@ -674,6 +674,11 @@ export const AmigoDexAlbum: React.FC<AmigoDexAlbumProps> = ({
                 {/* Type Badge */}
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <ElementCrest type={selectedCard.primaryType} />
+                  {selectedCard.cardKind === 'acessorio' && (
+                    <span className="rounded-md bg-[#0A1830]/90 border border-sky-400/65 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider text-sky-200">
+                      Acessório
+                    </span>
+                  )}
                   {selectedCard.isPromo && selectedState && (
                     <span className="rounded-md bg-[#1A140A]/90 border border-[#F6E2A5]/60 px-2 py-0.5 font-mono-num text-[11px] font-bold text-[#F6E2A5] inline-flex items-center gap-1">
                       <Award className="w-3 h-3" />

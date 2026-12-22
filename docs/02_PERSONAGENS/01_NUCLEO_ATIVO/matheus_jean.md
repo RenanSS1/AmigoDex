@@ -11,7 +11,7 @@
 ## Personalidade & Arquétipo
 Organizador oficial das jogatinas e do Clash do grupo, sempre com link, pick'em do mundial, lista de horários ou automação pronta. No *PokeIdle* opera 1 alt, trocou de *Charizard* para *Sharpedo* ("tubas") e cravou **sequências insanas na arena (295/2 e 173/0)** — mesmo com o recorde trágico do grupo de **32 shinies vistos e 0 capturados**. Programador nato: construiu bot de farm para **Twitch/Kick** (`FarmPontos/kick/config.json`) e scripts de auto-catch. Dorme e acorda super cedo (perdeu os diamantes da Black Friday dormindo!), ama comida simples (**pão francês, Toddynho e risoto de frango**), acompanha bolsa/ações, planeja mestrado em Ciência da Computação e tem histórico cômico de quebrar celular em sequência.
 
-## Status Base (Estágio 1 — Escala Hearthstone)
+## Status Base (Estágio 1 — Escala da Arena)
 - **Custo (Poder):** 2
 - **Ataque:** 2
 - **Vida:** 3

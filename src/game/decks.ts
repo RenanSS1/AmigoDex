@@ -8,7 +8,12 @@ export interface SavedDeck {
   id: string;
   name: string;
   cardIds: string[];
+  accessoryCardId?: string | null;
   updatedAt: string;
+}
+
+export function isAccessoryCard(card?: Pick<CardDefinition, 'cardKind'> | null): boolean {
+  return card?.cardKind === 'acessorio';
 }
 
 export function isSingleCopyOnlyCard(
@@ -45,6 +50,8 @@ export function sanitizeDeckIds(
     if (ownedCopies <= 0) continue;
 
     const card = cardById.get(id);
+    if (card?.cardKind === 'acessorio') continue;
+
     const maxAllowed = getMaxDeckCopiesForCard(card, ownedCopies);
     const curr = counts.get(id) ?? 0;
 
@@ -55,6 +62,21 @@ export function sanitizeDeckIds(
   }
 
   return validIds;
+}
+
+export function sanitizeAccessoryId(
+  accessoryCardId: string | null | undefined,
+  inventory: Record<string, UserCardState>,
+  catalog: CardDefinition[] = INITIAL_CARDS
+): string | null {
+  if (!accessoryCardId || typeof accessoryCardId !== 'string') return null;
+  const ownedCopies = inventory[accessoryCardId]?.copies ?? 0;
+  if (ownedCopies <= 0) return null;
+
+  const card = catalog.find((c) => c.id === accessoryCardId);
+  if (!card || card.cardKind !== 'acessorio') return null;
+
+  return card.id;
 }
 
 export function isDeckBattleReady(cardIds: string[]): boolean {

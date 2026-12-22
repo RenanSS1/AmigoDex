@@ -15,7 +15,7 @@ export const PASSIVE_TIER_LABELS: Record<PassiveTier, string> = {
 };
 
 /**
- * Fórmula padronizada de precificação de custo (1 a 6) estilo Hearthstone Pocket:
+ * Fórmula padronizada de precificação de custo (1 a 6) da Arena AmigoDex:
  * Custo = clamp(1, 6, round((atk * 1.0 + hp * 0.75 + passiveWeight) / 2.5))
  */
 export function calculateCardCost(

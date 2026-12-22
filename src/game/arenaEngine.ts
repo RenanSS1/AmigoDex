@@ -1,10 +1,10 @@
 import { ELEMENT_LIST, SYNERGY_THRESHOLD } from './elements';
 import { getScaledStats, toCompactAttack, toCompactHealth } from './evolution';
-import type { CardDefinition, ElementType, EvolutionStage } from './types';
+import type { CardDefinition, CardKind, ElementType, EvolutionStage } from './types';
 
 export type BattleSide = 'player' | 'enemy';
 
-export const HEXTECH_CRYSTAL_CARD_ID = 'hextech_crystal_coin';
+export const POWER_CRYSTAL_CARD_ID = 'power_crystal_coin';
 export const MAX_BOARD_SIZE = 4;
 export const MAX_HAND_SIZE = 7;
 export const MAX_MANA = 10;
@@ -18,6 +18,7 @@ export interface DeckCardEntry {
 export interface HandCard {
   uid: string;
   isCoin: boolean;
+  cardKind: CardKind;
   cost: number;
   card?: CardDefinition;
   stage: EvolutionStage;
@@ -52,6 +53,8 @@ export interface BoardMinion {
   adminGuardUsed: boolean;
   autoHuntStacks: number;
   tankSynergyUsedThisTurn?: boolean;
+  appliedAccessories?: string[];
+  appliedAccessorySynergy?: boolean;
 }
 
 export interface PlayerSideState {
@@ -66,7 +69,7 @@ export interface PlayerSideState {
   activeSynergies: ElementType[];
 }
 
-export type HearthstoneEventKind =
+export type ArenaEventKind =
   | 'passive'
   | 'synergy'
   | 'attack'
@@ -74,22 +77,23 @@ export type HearthstoneEventKind =
   | 'shield_break'
   | 'death'
   | 'keyword'
-  | 'mana';
+  | 'mana'
+  | 'accessory';
 
-export interface HearthstoneEvent {
+export interface ArenaEvent {
   id: number;
   targetUid: string;
   side: BattleSide;
   text: string;
   tone: 'buff' | 'heal' | 'damage' | 'synergy' | 'shield';
   sourceUid?: string;
-  kind?: HearthstoneEventKind;
+  kind?: ArenaEventKind;
   badge?: string;
   shieldBroken?: boolean;
   killed?: boolean;
 }
 
-export interface HearthstoneMatchState {
+export interface ArenaMatchState {
   turnNumber: number;
   activeSide: BattleSide;
   firstSide: BattleSide;
@@ -97,7 +101,7 @@ export interface HearthstoneMatchState {
   enemy: PlayerSideState;
   winner: BattleSide | null;
   log: string[];
-  recentEvents: HearthstoneEvent[];
+  recentEvents: ArenaEvent[];
   nextUid: number;
 }
 
@@ -238,73 +242,104 @@ function shuffleWithRng<T>(items: T[], rng: () => number): T[] {
   return arr;
 }
 
+export function isHandCardAccessory(
+  card: Pick<HandCard, 'cardKind' | 'card'>
+): boolean {
+  return card.cardKind === 'acessorio' || card.card?.cardKind === 'acessorio';
+}
+
+export function canPlayHandCard(
+  sideState: Pick<PlayerSideState, 'mana' | 'board'>,
+  handCard: HandCard
+): boolean {
+  if (sideState.mana < handCard.cost) return false;
+  if (handCard.isCoin) return true;
+  if (isHandCardAccessory(handCard)) {
+    return Boolean(handCard.card) && sideState.board.length >= 1;
+  }
+  return Boolean(handCard.card) && sideState.board.length < MAX_BOARD_SIZE;
+}
+
 function makeHandCard(entry: DeckCardEntry, uid: string): HandCard {
+  const cardKind: CardKind = entry.card.cardKind ?? 'miniao';
+  const isAccessory = cardKind === 'acessorio';
   const scaled = getScaledStats(entry.card, entry.stage);
   return {
     uid,
     isCoin: false,
+    cardKind,
     cost: entry.card.cost,
     card: entry.card,
     stage: entry.stage,
     name: entry.card.name,
-    attack: toCompactAttack(scaled.atk),
-    hp: toCompactHealth(scaled.hp),
-    taunt: isCardTaunt(entry.card),
-    shield: isCardShield(entry.card),
-    charge: isCardCharge(entry.card),
+    attack: isAccessory ? 0 : toCompactAttack(scaled.atk),
+    hp: isAccessory ? 0 : toCompactHealth(scaled.hp),
+    taunt: isAccessory ? false : isCardTaunt(entry.card),
+    shield: isAccessory ? false : isCardShield(entry.card),
+    charge: isAccessory ? false : isCardCharge(entry.card),
     primaryType: entry.card.primaryType,
     passiveName: entry.card.passiveName,
     passiveDesc: entry.card.passiveDesc,
   };
 }
 
-export function makeHextechCrystalCard(uid: string): HandCard {
+export function makePowerCrystalCard(uid: string): HandCard {
   return {
     uid,
     isCoin: true,
+    cardKind: 'miniao',
     cost: 0,
     stage: 1,
-    name: 'Cristal Hextech',
+    name: 'Cristal de Poder',
     attack: 0,
     hp: 0,
     taunt: false,
     shield: false,
     charge: false,
     primaryType: 'magia',
-    passiveName: 'Cristal Hextech',
+    passiveName: 'Cristal de Poder',
     passiveDesc: 'Concede +1 de Poder somente neste turno.',
   };
 }
 
 function pushEvent(
-  events: HearthstoneEvent[],
+  events: ArenaEvent[],
   nextId: number,
-  event: Omit<HearthstoneEvent, 'id'>
-): { events: HearthstoneEvent[]; nextId: number } {
+  event: Omit<ArenaEvent, 'id'>
+): { events: ArenaEvent[]; nextId: number } {
   return {
     events: [...events.slice(-12), { ...event, id: nextId }],
     nextId: nextId + 1,
   };
 }
 
-export function createHearthstoneMatch(params: {
+export function createArenaMatch(params: {
   playerCards: DeckCardEntry[];
   enemyCards: DeckCardEntry[];
+  playerAccessory?: DeckCardEntry | null;
+  enemyAccessory?: DeckCardEntry | null;
   playerGoesFirst?: boolean;
   rng?: () => number;
-}): HearthstoneMatchState {
+}): ArenaMatchState {
   const rng = params.rng ?? Math.random;
   const playerGoesFirst =
     typeof params.playerGoesFirst === 'boolean' ? params.playerGoesFirst : rng() < 0.5;
   const firstSide: BattleSide = playerGoesFirst ? 'player' : 'enemy';
 
+  const playerEntries = params.playerAccessory
+    ? [...params.playerCards, params.playerAccessory]
+    : params.playerCards;
+  const enemyEntries = params.enemyAccessory
+    ? [...params.enemyCards, params.enemyAccessory]
+    : params.enemyCards;
+
   let uidCounter = 1;
   const pDeck = shuffleWithRng(
-    params.playerCards.map((entry) => makeHandCard(entry, `p_c_${uidCounter++}`)),
+    playerEntries.map((entry) => makeHandCard(entry, `p_c_${uidCounter++}`)),
     rng
   );
   const eDeck = shuffleWithRng(
-    params.enemyCards.map((entry) => makeHandCard(entry, `e_c_${uidCounter++}`)),
+    enemyEntries.map((entry) => makeHandCard(entry, `e_c_${uidCounter++}`)),
     rng
   );
 
@@ -315,9 +350,9 @@ export function createHearthstoneMatch(params: {
   const eHand = eDeck.splice(0, eDrawCount);
 
   if (!playerGoesFirst) {
-    pHand.push(makeHextechCrystalCard(`p_coin_${uidCounter++}`));
+    pHand.push(makePowerCrystalCard(`p_coin_${uidCounter++}`));
   } else {
-    eHand.push(makeHextechCrystalCard(`e_coin_${uidCounter++}`));
+    eHand.push(makePowerCrystalCard(`e_coin_${uidCounter++}`));
   }
 
   return {
@@ -350,7 +385,7 @@ export function createHearthstoneMatch(params: {
     log: [
       playerGoesFirst
         ? 'Você começa em 1º (3 cartas, 1/1 Poder).'
-        : 'Inimigo começa em 1º! Você recebeu 4 cartas + Cristal Hextech.',
+        : 'Inimigo começa em 1º! Você recebeu 4 cartas + Cristal de Poder.',
     ],
     recentEvents: [],
     nextUid: uidCounter,
@@ -364,11 +399,10 @@ function getOtherSide(side: BattleSide): BattleSide {
 export function isOutOfResources(
   sideState: Pick<PlayerSideState, 'board' | 'hand' | 'deck'>
 ): boolean {
-  return (
-    sideState.board.length === 0 &&
-    sideState.hand.length === 0 &&
-    sideState.deck.length === 0
-  );
+  if (sideState.board.length > 0) return false;
+  const hasPlayableHandResource = sideState.hand.some((c) => !isHandCardAccessory(c));
+  const hasPlayableDeckResource = sideState.deck.some((c) => !isHandCardAccessory(c));
+  return !hasPlayableHandResource && !hasPlayableDeckResource;
 }
 
 /**
@@ -426,12 +460,12 @@ function appendOutOfResourcesLog(
 
 function drawCardForSide(
   sideState: PlayerSideState,
-  events: HearthstoneEvent[],
+  events: ArenaEvent[],
   nextUid: number,
   log: string[]
 ): {
   sideState: PlayerSideState;
-  events: HearthstoneEvent[];
+  events: ArenaEvent[];
   nextUid: number;
   log: string[];
 } {
@@ -466,7 +500,7 @@ function drawCardForSide(
   };
 }
 
-export function endTurn(state: HearthstoneMatchState): HearthstoneMatchState {
+export function endTurn(state: ArenaMatchState): ArenaMatchState {
   if (state.winner) return state;
 
   const endingSide = state.activeSide;
@@ -534,10 +568,14 @@ export function endTurn(state: HearthstoneMatchState): HearthstoneMatchState {
     const woundedIdx = findMostWoundedAllyIndex(updatedEndingBoard);
     if (woundedIdx !== -1) {
       const targetAlly = updatedEndingBoard[woundedIdx];
+      const supportSource =
+        updatedEndingBoard.find((m) => m.primaryType === 'suporte' && m.uid !== targetAlly.uid) ??
+        updatedEndingBoard.find((m) => m.primaryType === 'suporte');
       const nextHp = Math.min(targetAlly.maxHp, targetAlly.hp + 1);
       updatedEndingBoard[woundedIdx] = { ...targetAlly, hp: nextHp };
       const ev = pushEvent(events, nextUid, {
         targetUid: targetAlly.uid,
+        sourceUid: supportSource?.uid,
         side: endingSide,
         text: '+1 HP (Suporte)',
         tone: 'heal',
@@ -547,9 +585,11 @@ export function endTurn(state: HearthstoneMatchState): HearthstoneMatchState {
       events = ev.events;
       nextUid = ev.nextId;
     } else if (endingHeroHp < endingMaxHeroHp) {
+      const supportSource = updatedEndingBoard.find((m) => m.primaryType === 'suporte');
       endingHeroHp = Math.min(endingMaxHeroHp, endingHeroHp + 1);
       const ev = pushEvent(events, nextUid, {
         targetUid: `${endingSide}_hero`,
+        sourceUid: supportSource?.uid,
         side: endingSide,
         text: '+1 HP (Suporte)',
         tone: 'heal',
@@ -626,7 +666,7 @@ function applyMinionDamage(
   updated: BoardMinion;
   damageTaken: number;
   passiveText?: string;
-  passiveTone?: HearthstoneEvent['tone'];
+  passiveTone?: ArenaEvent['tone'];
   triggeredAdminGuard: boolean;
   shieldBroken: boolean;
 } {
@@ -656,7 +696,7 @@ function applyMinionDamage(
 
   let effectiveDamage = rawDamage;
   let passiveText: string | undefined;
-  let passiveTone: HearthstoneEvent['tone'] | undefined;
+  let passiveTone: ArenaEvent['tone'] | undefined;
   let tankSynergyUsedThisTurn = Boolean(minion.tankSynergyUsedThisTurn);
 
   // Sinergia 2+ Tanque: cartas tanque sofrem -1 de dano no 1º ataque recebido por turno (mínimo 1)
@@ -675,7 +715,7 @@ function applyMinionDamage(
     }
   }
 
-  // Rafael Foscolo (Guarda Hextech): recebe -1 de dano de cartas Físico (mínimo 1)
+  // Rafael Foscolo (Guarda Arcana): recebe -1 de dano de cartas Físico (mínimo 1)
   if (
     minion.card.characterSlug === 'rafael_foscolo' &&
     options.attackerCard?.primaryType === 'fisico'
@@ -740,10 +780,10 @@ function applyMinionDamage(
 }
 
 export function playHandCard(
-  state: HearthstoneMatchState,
+  state: ArenaMatchState,
   handUid: string,
   rng: () => number = Math.random
-): HearthstoneMatchState {
+): ArenaMatchState {
   if (state.winner) return state;
 
   const side = state.activeSide;
@@ -764,7 +804,7 @@ export function playHandCard(
   let nextUid = state.nextUid;
   let log = [...state.log];
 
-  // Cristal Hextech (Cost 0 -> +1 Mana this turn)
+  // Cristal de Poder (Cost 0 -> +1 Mana this turn)
   if (handCard.isCoin) {
     nextMana += 1;
     const ev = pushEvent(events, nextUid, {
@@ -785,7 +825,7 @@ export function playHandCard(
     const winner = resolveMatchWinner(nextPlayer, nextEnemy, side);
     const coinLog = appendOutOfResourcesLog(
       [
-        `${side === 'player' ? 'Você' : 'Inimigo'} usou Cristal Hextech (+1 Poder).`,
+        `${side === 'player' ? 'Você' : 'Inimigo'} usou Cristal de Poder (+1 Poder).`,
         ...log,
       ].slice(0, 12),
       winner,
@@ -800,6 +840,99 @@ export function playHandCard(
       recentEvents: ev.events,
       nextUid: ev.nextId,
       log: coinLog,
+    };
+  }
+
+  // Carta Acessório (uso único, jogável com board cheio 4/4, exige board.length >= 1)
+  if (isHandCardAccessory(handCard)) {
+    if (!handCard.card || sideState.board.length < 1) {
+      return state;
+    }
+
+    const accessoryCard = handCard.card;
+    let nextSideBoard = [...sideState.board];
+
+    if (accessoryCard.id === 'amizade_rara' || accessoryCard.characterSlug === 'amizade') {
+      const boardSlugs = sideState.board.map((m) => m.card.characterSlug);
+      const isSynergy =
+        sideState.board.length === 2 &&
+        boardSlugs.includes('yago') &&
+        boardSlugs.includes('victor');
+      const statGain = isSynergy ? 2 : 1;
+
+      nextSideBoard = sideState.board.map((m) => {
+        const existingAccessories = m.appliedAccessories ?? [];
+        const appliedAccessories = existingAccessories.includes(accessoryCard.id)
+          ? existingAccessories
+          : [...existingAccessories, accessoryCard.id];
+        return {
+          ...m,
+          attack: m.attack + statGain,
+          hp: m.hp + statGain,
+          maxHp: m.maxHp + statGain,
+          shield: isSynergy ? true : m.shield,
+          appliedAccessories,
+          appliedAccessorySynergy: isSynergy ? true : m.appliedAccessorySynergy,
+        };
+      });
+
+      for (const ally of nextSideBoard) {
+        const ev = pushEvent(events, nextUid, {
+          targetUid: ally.uid,
+          sourceUid: handCard.uid,
+          side,
+          text: isSynergy ? '+2/+2 +ESCUDO' : '+1/+1',
+          tone: isSynergy ? 'synergy' : 'buff',
+          kind: 'accessory',
+          badge: isSynergy ? 'SINERGIA' : 'ACESSÓRIO',
+        });
+        events = ev.events;
+        nextUid = ev.nextId;
+      }
+
+      log = [
+        isSynergy
+          ? `${side === 'player' ? 'Você' : 'Inimigo'} ativou ${accessoryCard.name} — SINERGIA Yago + Victor (+2/+2 e Escudo)!`
+          : `${side === 'player' ? 'Você' : 'Inimigo'} ativou ${accessoryCard.name} (+1/+1 em todos os aliados).`,
+        ...log,
+      ].slice(0, 12);
+    } else {
+      const ev = pushEvent(events, nextUid, {
+        targetUid: nextSideBoard[0].uid,
+        sourceUid: handCard.uid,
+        side,
+        text: accessoryCard.name,
+        tone: 'buff',
+        kind: 'accessory',
+        badge: 'ACESSÓRIO',
+      });
+      events = ev.events;
+      nextUid = ev.nextId;
+      log = [
+        `${side === 'player' ? 'Você' : 'Inimigo'} ativou ${accessoryCard.name} (${handCard.cost} Poder).`,
+        ...log,
+      ].slice(0, 12);
+    }
+
+    const nextSideState = withSyncedSynergies({
+      ...sideState,
+      mana: nextMana,
+      hand: nextHand,
+      board: nextSideBoard,
+    });
+    const nextPlayer = side === 'player' ? nextSideState : oppState;
+    const nextEnemy = side === 'enemy' ? nextSideState : oppState;
+    const winner = state.winner ?? resolveMatchWinner(nextPlayer, nextEnemy, side);
+    const finalLog = appendOutOfResourcesLog(log, winner, nextPlayer, nextEnemy);
+
+    return {
+      ...state,
+      player: nextPlayer,
+      enemy: nextEnemy,
+      winner,
+      recentEvents: events,
+      nextUid,
+      log: finalLog,
     };
   }
 
@@ -1207,7 +1340,7 @@ export function playHandCard(
 }
 
 export function getValidAttackTargets(
-  state: HearthstoneMatchState,
+  state: ArenaMatchState,
   attackerUid: string
 ): { minionUids: string[]; canHitHero: boolean } {
   if (state.winner) return { minionUids: [], canHitHero: false };
@@ -1244,10 +1377,10 @@ export function getValidAttackTargets(
 }
 
 export function executeAttack(
-  state: HearthstoneMatchState,
+  state: ArenaMatchState,
   attackerUid: string,
   target: AttackTarget
-): HearthstoneMatchState {
+): ArenaMatchState {
   if (state.winner) return state;
 
   const side = state.activeSide;
@@ -1343,7 +1476,7 @@ export function executeAttack(
   const nextOppAdminUsed = oppState.adminGuardUsed || defHit.triggeredAdminGuard;
 
   let defText: string;
-  let defTone: HearthstoneEvent['tone'];
+  let defTone: ArenaEvent['tone'];
   if (defHit.shieldBroken || defHit.triggeredAdminGuard || defHit.passiveText) {
     defText = defHit.passiveText!;
     defTone = defHit.passiveTone ?? 'shield';
@@ -1473,15 +1606,13 @@ export function executeAttack(
 }
 
 export function hasAvailableAction(
-  state: HearthstoneMatchState,
+  state: ArenaMatchState,
   side: BattleSide = state.activeSide
 ): boolean {
   if (state.winner || state.activeSide !== side) return false;
   const sideState = state[side];
 
-  const canPlayCard = sideState.hand.some(
-    (c) => sideState.mana >= c.cost && (c.isCoin || sideState.board.length < MAX_BOARD_SIZE)
-  );
+  const canPlayCard = sideState.hand.some((c) => canPlayHandCard(sideState, c));
   if (canPlayCard) return true;
 
   return sideState.board.some(
@@ -1492,7 +1623,7 @@ export function hasAvailableAction(
   );
 }
 
-export function chooseNextAiAction(state: HearthstoneMatchState): AiAction {
+export function chooseNextAiAction(state: ArenaMatchState): AiAction {
   if (state.winner || state.activeSide !== 'enemy') {
     return { type: 'end_turn' };
   }
@@ -1500,25 +1631,56 @@ export function chooseNextAiAction(state: HearthstoneMatchState): AiAction {
   const enemyState = state.enemy;
   const playerState = state.player;
 
-  // 1. Check if playing Cristal Hextech unlocks a stronger card right now
   const coin = enemyState.hand.find((c) => c.isCoin);
-  const directPlayable = enemyState.hand.filter(
-    (c) => !c.isCoin && c.cost <= enemyState.mana && enemyState.board.length < MAX_BOARD_SIZE
+  const directPlayableMinions = enemyState.hand.filter(
+    (c) =>
+      !c.isCoin &&
+      !isHandCardAccessory(c) &&
+      c.cost <= enemyState.mana &&
+      enemyState.board.length < MAX_BOARD_SIZE
   );
+  const amizadeCard = enemyState.hand.find(
+    (c) =>
+      isHandCardAccessory(c) &&
+      (c.card?.id === 'amizade_rara' || c.card?.characterSlug === 'amizade')
+  );
+  const enemySlugs = enemyState.board.map((m) => m.card.characterSlug);
+  const isYagoVictorSynergyBoard =
+    enemyState.board.length === 2 &&
+    enemySlugs.includes('yago') &&
+    enemySlugs.includes('victor');
 
-  if (coin && enemyState.board.length < MAX_BOARD_SIZE) {
-    const unlocksHigherCard = enemyState.hand.some(
-      (c) => !c.isCoin && c.cost === enemyState.mana + 1
-    );
-    if (unlocksHigherCard) {
+  // 0. High priority: if Yago and Victor are the ONLY allies on board, activate Amizade immediately!
+  if (amizadeCard && isYagoVictorSynergyBoard) {
+    if (enemyState.mana >= amizadeCard.cost) {
+      return { type: 'play_card', handUid: amizadeCard.uid };
+    }
+    if (coin && enemyState.mana + 1 >= amizadeCard.cost) {
       return { type: 'play_card', handUid: coin.uid };
     }
   }
 
-  // 2. Play best minion that fits current Mana & board cap (prefer completing 2+ synergy, Taunt, Charge)
-  if (directPlayable.length > 0) {
+  // 1. Check if playing Cristal de Poder unlocks a stronger minion (or accessory with allies on board)
+  if (coin) {
+    const unlocksHigherMinion =
+      enemyState.board.length < MAX_BOARD_SIZE &&
+      enemyState.hand.some(
+        (c) => !c.isCoin && !isHandCardAccessory(c) && c.cost === enemyState.mana + 1
+      );
+    const unlocksAccessory =
+      enemyState.board.length >= 1 &&
+      enemyState.hand.some(
+        (c) => isHandCardAccessory(c) && c.cost === enemyState.mana + 1
+      );
+    if (unlocksHigherMinion || unlocksAccessory) {
+      return { type: 'play_card', handUid: coin.uid };
+    }
+  }
+
+  // 2. Play best minion that fits current Mana & board cap (never summon accessory as a creature)
+  if (directPlayableMinions.length > 0) {
     const currentCounts = getBoardTypeCounts(enemyState.board);
-    const sorted = [...directPlayable].sort((a, b) => {
+    const sorted = [...directPlayableMinions].sort((a, b) => {
       const aSynergy = currentCounts[a.primaryType] === 1 ? 1.2 : 0;
       const bSynergy = currentCounts[b.primaryType] === 1 ? 1.2 : 0;
       const aBonus = (enemyState.heroHp <= 10 && a.taunt ? 2 : 0) + (a.charge ? 0.5 : 0) + aSynergy;
@@ -1526,6 +1688,14 @@ export function chooseNextAiAction(state: HearthstoneMatchState): AiAction {
       return b.cost + bBonus - (a.cost + aBonus);
     });
     return { type: 'play_card', handUid: sorted[0].uid };
+  }
+
+  // 2.5. Play accessory (e.g., Amizade) when board >= 1 and enough Mana, before attacking
+  const playableAccessory = enemyState.hand.find(
+    (c) => isHandCardAccessory(c) && canPlayHandCard(enemyState, c)
+  );
+  if (playableAccessory) {
+    return { type: 'play_card', handUid: playableAccessory.uid };
   }
 
   // 3. Ready attackers

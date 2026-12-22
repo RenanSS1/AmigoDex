@@ -14,7 +14,12 @@ export function getStarterEligibleCards(
   const eligible: CardDefinition[] = [];
 
   for (const card of catalog) {
-    if (!card.isTier1Base || card.isPromo || card.rarity === 'mitica') {
+    if (
+      card.cardKind === 'acessorio' ||
+      !card.isTier1Base ||
+      card.isPromo ||
+      card.rarity === 'mitica'
+    ) {
       continue;
     }
     if (seenSlugs.has(card.characterSlug)) {
@@ -33,6 +38,7 @@ export function getUsableDeckCardCount(
 ): number {
   let total = 0;
   for (const card of catalog) {
+    if (card.cardKind === 'acessorio') continue;
     const owned = inventory[card.id]?.copies ?? 0;
     if (owned > 0) {
       total += getMaxDeckCopiesForCard(card, owned);

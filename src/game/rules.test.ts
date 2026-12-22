@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ELEMENT_LIST, ELEMENT_META, SYNERGY_THRESHOLD, isValidElementType } from './elements';
-import { CREATOR_CARD_ID, INITIAL_CARDS, OPPONENT_PRESETS, RARITY_META } from './cards';
+import {
+  AMIZADE_CARD_ID,
+  CREATOR_CARD_ID,
+  INITIAL_CARDS,
+  OPPONENT_PRESETS,
+  RARITY_META,
+} from './cards';
 import { calculateCardCost } from './cardCost';
 import {
   getMaxEligibleStage,
@@ -26,6 +32,7 @@ import {
   computeManaCurve,
   getMaxDeckCopiesForCard,
   isDeckBattleReady,
+  sanitizeAccessoryId,
 } from './decks';
 import {
   getDeckReadinessGuidance,
@@ -56,7 +63,7 @@ import {
 import { NEUTRAL_CARD_TILT, computeCardTilt } from './cardTilt';
 import {
   chooseNextAiAction,
-  createHearthstoneMatch,
+  createArenaMatch,
   endTurn,
   executeAttack,
   getActiveSynergies,
@@ -64,11 +71,19 @@ import {
   getValidAttackTargets,
   hasSynergy,
   isOutOfResources,
-  makeHextechCrystalCard,
+  makePowerCrystalCard,
   playHandCard,
   type BoardMinion,
   type HandCard,
-} from './hearthstoneEngine';
+} from './arenaEngine';
+import {
+  PASSIVE_ANIM_TIMINGS,
+  PASSIVE_ANIM_TOTAL_MS,
+  buildPassiveAnimationSteps,
+  classifyPassiveEffectType,
+  computeProjectileArc,
+  getEffectivePassiveTimings,
+} from './passiveAnimation';
 import { sanitizeDeckIds } from '../services/repository';
 import type { CardDefinition, PlayerProfile } from './types';
 
@@ -125,6 +140,7 @@ test('Single-type 4-class system (tanque, fisico, suporte, magia) and exact cata
     juka_t1: 'magia',
     rafael_foscolo_t1: 'magia',
     [CREATOR_CARD_ID]: 'magia',
+    [AMIZADE_CARD_ID]: 'suporte',
   };
 
   for (const card of INITIAL_CARDS) {
@@ -169,17 +185,23 @@ test('Evolution stages follow E1:1, E2:3, E3:7, E4:12 thresholds and are 100% co
   assert.equal(e4.spd, e1.spd);
 });
 
-test('Creator Promo card NEVER drops in booster packs, falls back to comum when higher rarities are absent, and pity guarantees Rare+ when available', () => {
+test('Creator Promo card NEVER drops in booster packs, Amizade is pity-only (1x per account on 5th pack), and pity guarantees Rare+ when available', () => {
   const pool = getPackEligiblePool(INITIAL_CARDS);
   assert.equal(
     pool.some((c) => c.id === CREATOR_CARD_ID),
     false,
     'Promo card must be excluded from pack pool'
   );
+  assert.equal(
+    pool.some((c) => c.id === AMIZADE_CARD_ID),
+    false,
+    'pityOnly card (Amizade) must be excluded from random pack pool'
+  );
 
-  // Temporada 1 base pool has only 'comum' cards -> must safely fall back to 'comum' without errors
-  for (let i = 0; i < 400; i++) {
-    const { pulls } = generateBoosterPack(INITIAL_CARDS, {}, 4);
+  // Pure-comum catalog safely falls back to 'comum' without errors
+  const comumOnlyCatalog = INITIAL_CARDS.filter((c) => c.rarity === 'comum' || c.isPromo);
+  for (let i = 0; i < 200; i++) {
+    const { pulls } = generateBoosterPack(comumOnlyCatalog, {}, 4);
     assert.equal(pulls.length, 4);
     for (const item of pulls) {
       assert.notEqual(item.card.id, CREATOR_CARD_ID);
@@ -188,32 +210,83 @@ test('Creator Promo card NEVER drops in booster packs, falls back to comum when 
     }
   }
 
-  // When 'rara'/'epica' variants exist in the catalog, pity at packsSinceRare=4 must guarantee Rara+
+  // packsSinceRare between 0 and 3: Amizade NEVER appears in any slot (and Creator Promo never appears)
+  for (let packsSinceRare = 0; packsSinceRare <= 3; packsSinceRare++) {
+    for (let i = 0; i < 50; i++) {
+      const { pulls } = generateBoosterPack(INITIAL_CARDS, {}, packsSinceRare);
+      assert.equal(pulls.length, 4);
+      for (const item of pulls) {
+        assert.notEqual(item.card.id, AMIZADE_CARD_ID, `Amizade must never drop with packsSinceRare=${packsSinceRare}`);
+        assert.notEqual(item.card.id, CREATOR_CARD_ID);
+        assert.equal(item.card.isPromo, false);
+      }
+    }
+  }
+
+  // packsSinceRare = 4 WITHOUT Amizade in inventory: Slot 4 delivers exactly Amizade and pulledRareOrHigher === true
+  for (let i = 0; i < 100; i++) {
+    const { pulls, pulledRareOrHigher } = generateBoosterPack(INITIAL_CARDS, {}, 4);
+    assert.equal(pulls.length, 4);
+    assert.equal(pulledRareOrHigher, true);
+    assert.equal(pulls[3].card.id, AMIZADE_CARD_ID, 'Slot 4 must guarantee Amizade on 5th pack when not owned');
+    for (let slotIdx = 0; slotIdx < 3; slotIdx++) {
+      assert.notEqual(pulls[slotIdx].card.id, AMIZADE_CARD_ID);
+    }
+    for (const item of pulls) {
+      assert.notEqual(item.card.id, CREATOR_CARD_ID);
+      assert.equal(item.card.isPromo, false);
+    }
+  }
+
+  // packsSinceRare = 4 WITH Amizade already in inventory (copies: 1): Amizade NEVER drops again
+  const inventoryWithAmizade = {
+    [AMIZADE_CARD_ID]: {
+      cardId: AMIZADE_CARD_ID,
+      copies: 1,
+      stage: 1 as const,
+      unlockedAt: '2026-12-01T00:00:00.000Z',
+    },
+  };
+  for (let i = 0; i < 100; i++) {
+    const { pulls } = generateBoosterPack(INITIAL_CARDS, inventoryWithAmizade, 4);
+    assert.equal(pulls.length, 4);
+    for (const item of pulls) {
+      assert.notEqual(item.card.id, AMIZADE_CARD_ID, 'Amizade must not drop again once owned');
+      assert.notEqual(item.card.id, CREATOR_CARD_ID);
+      assert.equal(item.card.isPromo, false);
+    }
+  }
+
+  // When other 'rara'/'epica' cards exist in the catalog, pity at packsSinceRare=4 still guarantees Rara+ even after Amizade is owned
   const catalogWithVariants = [
     ...INITIAL_CARDS,
     { ...INITIAL_CARDS[0], id: 'mock_rara', isPromo: false, rarity: 'rara' as const },
     { ...INITIAL_CARDS[1], id: 'mock_epica', isPromo: false, rarity: 'epica' as const },
   ];
   for (let i = 0; i < 100; i++) {
-    const { pulls, pulledRareOrHigher } = generateBoosterPack(catalogWithVariants, {}, 4);
+    const { pulls, pulledRareOrHigher } = generateBoosterPack(catalogWithVariants, inventoryWithAmizade, 4);
     assert.equal(pulls.length, 4);
     assert.equal(pulledRareOrHigher, true, 'Pity at packsSinceRare=4 must guarantee Rara+ when available');
     assert.equal(
       pulls.some((p) => ['rara', 'epica'].includes(p.card.rarity)),
       true
     );
+    for (const item of pulls) {
+      assert.notEqual(item.card.id, AMIZADE_CARD_ID);
+      assert.notEqual(item.card.id, CREATOR_CARD_ID);
+    }
   }
 });
 
-test('Catalog has only 1 version per character except Mythic Renan Sousa (16 cards total)', () => {
-  assert.equal(INITIAL_CARDS.length, 16);
+test('Catalog has 15 Tier 1 characters, 1 Mythic Creator, and 1 Accessory (17 cards total)', () => {
+  assert.equal(INITIAL_CARDS.length, 17);
 
   const countsBySlug = new Map<string, number>();
   for (const c of INITIAL_CARDS) {
     countsBySlug.set(c.characterSlug, (countsBySlug.get(c.characterSlug) ?? 0) + 1);
   }
 
-  assert.equal(countsBySlug.size, 15);
+  assert.equal(countsBySlug.size, 16);
   for (const [slug, count] of countsBySlug.entries()) {
     if (slug === 'renan_sousa') {
       assert.equal(count, 2, 'renan_sousa must have base + Mythic Creator version');
@@ -221,6 +294,12 @@ test('Catalog has only 1 version per character except Mythic Renan Sousa (16 car
       assert.equal(count, 1, `${slug} must not have duplicate versions`);
     }
   }
+
+  const amizade = INITIAL_CARDS.find((c) => c.id === AMIZADE_CARD_ID);
+  assert.ok(amizade);
+  assert.equal(amizade.cardKind, 'acessorio');
+  assert.equal(amizade.rarity, 'rara');
+  assert.equal(amizade.cost, 2);
 
   const creator = INITIAL_CARDS.find((c) => c.id === CREATOR_CARD_ID);
   assert.ok(creator);
@@ -406,7 +485,7 @@ test('Album filter preferences persist and sanitize invalid stored values safely
   );
 });
 
-test('calculateCardCost formula and reduced Hearthstone card curve (ATK 1-6, HP 1-7, Cost 1-6) are consistent', () => {
+test('calculateCardCost formula and reduced Arena card curve (ATK 1-6, HP 1-7, Cost 1-6) are consistent', () => {
   assert.equal(calculateCardCost(1, 2, 'none'), 1);
   assert.equal(calculateCardCost(1, 2, 'light'), 1);
   assert.equal(calculateCardCost(2, 1, 'light'), 1);
@@ -418,9 +497,14 @@ test('calculateCardCost formula and reduced Hearthstone card curve (ATK 1-6, HP 
   assert.equal(calculateCardCost(10, 10, 'strong'), 6); // clamped at 6
 
   for (const card of INITIAL_CARDS) {
+    assert.ok(card.cost >= 1 && card.cost <= 6, `${card.id} cost must be 1..6`);
+    if (card.cardKind === 'acessorio') {
+      assert.equal(card.baseAtk, 0, `${card.id} accessory baseAtk must be 0`);
+      assert.equal(card.baseHp, 0, `${card.id} accessory baseHp must be 0`);
+      continue;
+    }
     assert.ok(card.baseAtk >= 1 && card.baseAtk <= 6, `${card.id} baseAtk must be 1..6`);
     assert.ok(card.baseHp >= 1 && card.baseHp <= 7, `${card.id} baseHp must be 1..7`);
-    assert.ok(card.cost >= 1 && card.cost <= 6, `${card.id} cost must be 1..6`);
     assert.equal(
       card.cost,
       calculateCardCost(card.baseAtk, card.baseHp, card.passiveTier ?? 'none'),
@@ -611,14 +695,14 @@ test('Deck builder supports up to 8 cards, caps non-Mythic at min(2, owned) and 
   assert.equal(s.savedDecks.length, 1);
 });
 
-test('Hearthstone match enforces initial hand, Cristal Hextech, summoning sickness, Taunt, Hero block when enemy minions exist, simultaneous combat without elemental bonus, and empty-deck no-draw without damage', () => {
+test('Arena match enforces initial hand, Cristal de Poder, summoning sickness, Taunt, Hero block when enemy minions exist, simultaneous combat without elemental bonus, and empty-deck no-draw without damage', () => {
   const renan = INITIAL_CARDS.find((c) => c.id === 'renan_sousa_t1')!; // cost 1, 1/2, magia
   const davisao = INITIAL_CARDS.find((c) => c.id === 'davisao_t1')!; // cost 2, 2/3, suporte
   const maga = INITIAL_CARDS.find((c) => c.id === 'maga_t1')!; // cost 2, 1/4, suporte (NON-TAUNT)
   const pinto = INITIAL_CARDS.find((c) => c.id === 'pinto_t1')!; // cost 3, 2/5, tanque (TAUNT)
 
-  // Player goes 2nd -> gets 4 cards + Cristal Hextech
-  let match = createHearthstoneMatch({
+  // Player goes 2nd -> gets 4 cards + Cristal de Poder
+  let match = createArenaMatch({
     playerCards: [
       { card: renan, stage: 1 },
       { card: davisao, stage: 1 },
@@ -648,7 +732,7 @@ test('Hearthstone match enforces initial hand, Cristal Hextech, summoning sickne
   assert.equal(match.player.maxMana, 1);
   assert.equal(match.player.mana, 1);
 
-  // Play Cristal Hextech (+1 Mana this turn -> 2/1) and summon Davisão (cost 2) right on Turn 1!
+  // Play Cristal de Poder (+1 Mana this turn -> 2/1) and summon Davisão (cost 2) right on Turn 1!
   const coin = match.player.hand.find((c) => c.isCoin)!;
   match = playHandCard(match, coin.uid, () => 0.9);
   assert.equal(match.player.mana, 2);
@@ -712,7 +796,7 @@ test('Hearthstone match enforces initial hand, Cristal Hextech, summoning sickne
 test('PvE AI chooses playable cards, blocks Hero attacks until board is clear, and ends turn cleanly', () => {
   const davisao = INITIAL_CARDS.find((c) => c.id === 'davisao_t1')!; // cost 2
   const pinto = INITIAL_CARDS.find((c) => c.id === 'pinto_t1')!; // cost 3
-  let match = createHearthstoneMatch({
+  let match = createArenaMatch({
     playerCards: [{ card: davisao, stage: 1 }],
     enemyCards: [
       { card: pinto, stage: 1 },
@@ -809,7 +893,7 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
   const yago = bySlug('yago');
 
   // 1. Charge (Jonathan) enters ready immediately without summoning sickness
-  let m = createHearthstoneMatch({
+  let m = createArenaMatch({
     playerCards: [
       { card: jonathan, stage: 1 },
       { card: thomas, stage: 1 },
@@ -843,6 +927,7 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
         {
           uid: 't_hand',
           isCoin: false,
+          cardKind: 'miniao',
           cost: thomas.cost,
           card: thomas,
           stage: 1,
@@ -859,6 +944,7 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
         {
           uid: 'df_hand',
           isCoin: false,
+          cardKind: 'miniao',
           cost: danielFrodo.cost,
           card: danielFrodo,
           stage: 1,
@@ -975,6 +1061,7 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
         {
           uid: 'e_d1',
           isCoin: false,
+          cardKind: 'miniao',
           cost: 1,
           card: renan,
           stage: 1,
@@ -1008,6 +1095,7 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
         {
           uid: 'vc_1',
           isCoin: false,
+          cardKind: 'miniao',
           cost: 2,
           card: vinicius,
           stage: 1,
@@ -1024,6 +1112,7 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
         {
           uid: 'vc_2',
           isCoin: false,
+          cardKind: 'miniao',
           cost: 2,
           card: vinicius,
           stage: 1,
@@ -1088,6 +1177,7 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
         {
           uid: 'mx_shiny',
           isCoin: false,
+          cardKind: 'miniao',
           cost: 4,
           card: matheux,
           stage: 1,
@@ -1104,6 +1194,7 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
         {
           uid: 'mx_heal',
           isCoin: false,
+          cardKind: 'miniao',
           cost: 4,
           card: matheux,
           stage: 1,
@@ -1120,6 +1211,7 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
         {
           uid: 'rn_1',
           isCoin: false,
+          cardKind: 'miniao',
           cost: 1,
           card: renan,
           stage: 1,
@@ -1180,6 +1272,7 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
         {
           uid: 'rc_1',
           isCoin: false,
+          cardKind: 'miniao',
           cost: 6,
           card: criador,
           stage: 1,
@@ -1271,7 +1364,7 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
   assert.equal(m.enemy.board.length, 0);
   assert.equal(m.player.board[0].attack, 5, 'Erick Gordão gains +1 Attack after destroying enemy minion');
 
-  // Rafael Foscolo (Guarda Hextech): receives -1 damage from Físico attackers (min 1)
+  // Rafael Foscolo (Guarda Arcana): receives -1 damage from Físico attackers (min 1)
   m = {
     ...m,
     activeSide: 'player',
@@ -1459,6 +1552,7 @@ test('Rarity system uses ONLY the 5 official rarities and excludes mitica from p
     victor_t1: 'comum',
     yago_t1: 'comum',
     renan_sousa_criador_mitica: 'mitica',
+    amizade_rara: 'rara',
   };
 
   for (const [id, expectedRarity] of Object.entries(expectedById)) {
@@ -1504,18 +1598,20 @@ function makeMinion(
 }
 
 function makeHandCardFromDef(card: CardDefinition, uid: string): HandCard {
+  const isAccessory = card.cardKind === 'acessorio';
   return {
     uid,
     isCoin: false,
+    cardKind: card.cardKind ?? 'miniao',
     cost: card.cost,
     card,
     stage: 1,
     name: card.name,
-    attack: card.baseAtk,
-    hp: card.baseHp,
-    taunt: Boolean(card.hasTaunt || card.primaryType === 'tanque'),
-    shield: Boolean(card.hasShield),
-    charge: Boolean(card.hasCharge),
+    attack: isAccessory ? 0 : card.baseAtk,
+    hp: isAccessory ? 0 : card.baseHp,
+    taunt: isAccessory ? false : Boolean(card.hasTaunt || card.primaryType === 'tanque'),
+    shield: isAccessory ? false : Boolean(card.hasShield),
+    charge: isAccessory ? false : Boolean(card.hasCharge),
     primaryType: card.primaryType,
     passiveName: card.passiveName,
     passiveDesc: card.passiveDesc,
@@ -1528,7 +1624,7 @@ test('2+ Tanque synergy reduces first incoming attack per turn by 1 (min 1, shie
   const jonathan = INITIAL_CARDS.find((c) => c.id === 'jonathan_t1')!; // fisico 2/1
   const maga = INITIAL_CARDS.find((c) => c.id === 'maga_t1')!; // suporte 1/4
 
-  let m = createHearthstoneMatch({
+  let m = createArenaMatch({
     playerCards: [{ card: jonathan, stage: 1 }],
     enemyCards: [{ card: pinto, stage: 1 }],
     playerGoesFirst: true,
@@ -1615,7 +1711,7 @@ test('2+ Físico synergy grants +1 ATK only when attacking and deactivates below
   const erick = INITIAL_CARDS.find((c) => c.id === 'erick_gordao_t1')!; // fisico 4/2
   const maga = INITIAL_CARDS.find((c) => c.id === 'maga_t1')!; // suporte 1/4
 
-  let m = createHearthstoneMatch({
+  let m = createArenaMatch({
     playerCards: [{ card: jonathan, stage: 1 }],
     enemyCards: [{ card: maga, stage: 1 }],
     playerGoesFirst: true,
@@ -1696,7 +1792,7 @@ test('2+ Suporte synergy heals most wounded ally (or Hero if all full) at owner 
   const pinto = INITIAL_CARDS.find((c) => c.id === 'pinto_t1')!; // tanque 2/5
   const renan = INITIAL_CARDS.find((c) => c.id === 'renan_sousa_t1')!;
 
-  let m = createHearthstoneMatch({
+  let m = createArenaMatch({
     playerCards: [{ card: davisao, stage: 1 }],
     enemyCards: [{ card: renan, stage: 1 }],
     playerGoesFirst: true,
@@ -1765,7 +1861,7 @@ test('2+ Magia synergy adds +1 entry damage (or 1 Hero dmg if no entry damage) a
   const criador = INITIAL_CARDS.find((c) => c.id === CREATOR_CARD_ID)!; // magia, entry 1 AoE
   const pinto = INITIAL_CARDS.find((c) => c.id === 'pinto_t1')!; // tanque 2/5
 
-  let m = createHearthstoneMatch({
+  let m = createArenaMatch({
     playerCards: [{ card: renan, stage: 1 }],
     enemyCards: [{ card: pinto, stage: 1 }],
     playerGoesFirst: true,
@@ -1877,7 +1973,7 @@ test('Refactored passives (leonardo_ceschin, davisao, pinto, juka) trigger accur
     lore: 'Diplomata sensato do grupo.',
   };
 
-  let m = createHearthstoneMatch({
+  let m = createArenaMatch({
     playerCards: [{ card: davisao, stage: 1 }],
     enemyCards: [{ card: pinto, stage: 1 }],
     playerGoesFirst: true,
@@ -2070,6 +2166,7 @@ test('Arena defeat rules: Hero HP <= 0 and immediate defeat on empty board, empt
   const makeHand = (card: CardDefinition, uid: string): HandCard => ({
     uid,
     isCoin: false,
+    cardKind: card.cardKind ?? 'miniao',
     cost: card.cost,
     card,
     stage: 1,
@@ -2085,7 +2182,7 @@ test('Arena defeat rules: Hero HP <= 0 and immediate defeat on empty board, empt
   });
 
   // 1. Defeat by Hero HP <= 0 (direct Hero attack when enemy board is empty)
-  let m = createHearthstoneMatch({
+  let m = createArenaMatch({
     playerCards: [{ card: jonathan, stage: 1 }],
     enemyCards: [{ card: pinto, stage: 1 }],
     playerGoesFirst: true,
@@ -2194,7 +2291,7 @@ test('Arena defeat rules: Hero HP <= 0 and immediate defeat on empty board, empt
   assert.equal(m.enemy.board[0].shield, true);
   assert.equal(m.winner, null, 'Match must continue while Yago survives on board');
 
-  // 5. Playing Cristal Hextech as the very last card with empty board & deck triggers immediate defeat
+  // 5. Playing Cristal de Poder as the very last card with empty board & deck triggers immediate defeat
   m = {
     ...m,
     activeSide: 'player',
@@ -2204,7 +2301,7 @@ test('Arena defeat rules: Hero HP <= 0 and immediate defeat on empty board, empt
       heroHp: 20,
       mana: 1,
       board: [],
-      hand: [makeHextechCrystalCard('p_last_coin')],
+      hand: [makePowerCrystalCard('p_last_coin')],
       deck: [],
     },
     enemy: {
@@ -2217,7 +2314,7 @@ test('Arena defeat rules: Hero HP <= 0 and immediate defeat on empty board, empt
   };
   m = playHandCard(m, 'p_last_coin');
   assert.equal(isOutOfResources(m.player), true);
-  assert.equal(m.winner, 'enemy', 'Using Cristal Hextech leaving 0 board, 0 hand, 0 deck triggers immediate defeat');
+  assert.equal(m.winner, 'enemy', 'Using Cristal de Poder leaving 0 board, 0 hand, 0 deck triggers immediate defeat');
 
   // 6. Having 1 card in deck (even with empty board & hand) does NOT trigger out-of-resources defeat
   m = {
@@ -2253,6 +2350,7 @@ test('Drawing with an empty deck causes no Hero damage, while out-of-resources d
   const makeHand = (card: CardDefinition, uid: string): HandCard => ({
     uid,
     isCoin: false,
+    cardKind: card.cardKind ?? 'miniao',
     cost: card.cost,
     card,
     stage: 1,
@@ -2267,14 +2365,14 @@ test('Drawing with an empty deck causes no Hero damage, while out-of-resources d
     passiveDesc: card.passiveDesc,
   });
 
-  let m = createHearthstoneMatch({
+  let m = createArenaMatch({
     playerCards: [{ card: renan, stage: 1 }],
     enemyCards: [{ card: pinto, stage: 1 }],
     playerGoesFirst: true,
     rng: () => 0.1,
   });
 
-  // Give player empty deck and 1 Cristal Hextech in hand (not out of resources yet), with 4 HP
+  // Give player empty deck and 1 Cristal de Poder in hand (not out of resources yet), with 4 HP
   m = {
     ...m,
     activeSide: 'enemy',
@@ -2284,7 +2382,7 @@ test('Drawing with an empty deck causes no Hero damage, while out-of-resources d
       ...m.player,
       heroHp: 4,
       board: [],
-      hand: [makeHextechCrystalCard('p_hold_coin')],
+      hand: [makePowerCrystalCard('p_hold_coin')],
       deck: [],
     },
     enemy: {
@@ -2326,4 +2424,470 @@ test('Drawing with an empty deck causes no Hero damage, while out-of-resources d
   assert.equal(isOutOfResources(m.player), true);
   assert.equal(m.player.heroHp, 4);
   assert.equal(m.winner, 'enemy', 'Empty board + empty hand + empty deck must still trigger immediate defeat');
+});
+
+test('Passive 3-beat animation timings (450/350/400ms), reduced-motion fallback, AoE fan grouping, and deduplication work accurately', () => {
+  // 1. Centralized timing constants (Option A ~1.2s total)
+  assert.equal(PASSIVE_ANIM_TIMINGS.ACTIVATION_MS, 450);
+  assert.equal(PASSIVE_ANIM_TIMINGS.TRAVEL_MS, 350);
+  assert.equal(PASSIVE_ANIM_TIMINGS.IMPACT_MS, 400);
+  assert.equal(PASSIVE_ANIM_TOTAL_MS, 1200);
+
+  assert.deepEqual(getEffectivePassiveTimings(false), {
+    activationMs: 450,
+    travelMs: 350,
+    impactMs: 400,
+  });
+  const reduced = getEffectivePassiveTimings(true);
+  assert.equal(reduced.travelMs, 0, 'prefers-reduced-motion skips projectile travel');
+  assert.ok(reduced.activationMs > 0 && reduced.activationMs < 200);
+  assert.ok(reduced.impactMs > 0 && reduced.impactMs < 250);
+
+  // 2. Real engine run: Renan Sousa (Criador Mítica) AoE vs 3 enemy minions (normal + Shield + Yago Admin)
+  const criador = INITIAL_CARDS.find((c) => c.id === CREATOR_CARD_ID)!;
+  const thomas = INITIAL_CARDS.find((c) => c.id === 'thomas_t1')!;
+  const yago = INITIAL_CARDS.find((c) => c.id === 'yago_t1')!;
+  const jonathan = INITIAL_CARDS.find((c) => c.id === 'jonathan_t1')!;
+  const maga = INITIAL_CARDS.find((c) => c.id === 'maga_t1')!;
+  const davisao = INITIAL_CARDS.find((c) => c.id === 'davisao_t1')!;
+
+  const makeMinion = (card: CardDefinition, uid: string, overrides: Partial<BoardMinion> = {}): BoardMinion => ({
+    uid,
+    card,
+    stage: 1,
+    name: card.name,
+    cost: card.cost,
+    attack: card.baseAtk,
+    hp: card.baseHp,
+    maxHp: card.baseHp,
+    shield: Boolean(card.hasShield),
+    taunt: Boolean(card.hasTaunt || card.primaryType === 'tanque'),
+    charge: Boolean(card.hasCharge),
+    sleeping: false,
+    hasAttackedThisTurn: false,
+    primaryType: card.primaryType,
+    passiveName: card.passiveName,
+    passiveDesc: card.passiveDesc,
+    adminGuardUsed: false,
+    autoHuntStacks: 0,
+    tankSynergyUsedThisTurn: false,
+    ...overrides,
+  });
+
+  const makeHand = (card: CardDefinition, uid: string): HandCard => ({
+    uid,
+    isCoin: false,
+    cardKind: card.cardKind ?? 'miniao',
+    cost: card.cost,
+    card,
+    stage: 1,
+    name: card.name,
+    attack: card.baseAtk,
+    hp: card.baseHp,
+    taunt: Boolean(card.hasTaunt || card.primaryType === 'tanque'),
+    shield: Boolean(card.hasShield),
+    charge: Boolean(card.hasCharge),
+    primaryType: card.primaryType,
+    passiveName: card.passiveName,
+    passiveDesc: card.passiveDesc,
+  });
+
+  let m = createArenaMatch({
+    playerCards: [{ card: criador, stage: 1 }],
+    enemyCards: [{ card: thomas, stage: 1 }],
+    playerGoesFirst: true,
+    rng: () => 0.1,
+  });
+
+  m = {
+    ...m,
+    activeSide: 'player',
+    recentEvents: [],
+    player: {
+      ...m.player,
+      mana: 10,
+      board: [],
+      hand: [makeHand(criador, 'p_criador')],
+    },
+    enemy: {
+      ...m.enemy,
+      board: [
+        makeMinion(yago, 'e_yago', { hp: 1, maxHp: 6, shield: false }),
+        makeMinion(thomas, 'e_thomas', { hp: 4, maxHp: 4, shield: true }),
+        makeMinion(jonathan, 'e_jon', { hp: 1, maxHp: 2, shield: false }),
+      ],
+    },
+  };
+
+  const afterCriador = playHandCard(m, 'p_criador');
+  const criadorSteps = buildPassiveAnimationSteps(afterCriador.recentEvents);
+
+  // Step 0: Self Shield; Step 1: Single AoE damage step fanning to all 3 enemies simultaneously!
+  assert.equal(criadorSteps.length, 2, 'Criador must emit Shield step + 1 grouped AoE step (not 4 sequential steps)');
+  assert.equal(criadorSteps[0].effectType, 'shield');
+  assert.equal(criadorSteps[0].pillLabel, '🛡️ ESCUDO!');
+  assert.equal(criadorSteps[0].grantsSelfShield, true);
+  assert.equal(criadorSteps[1].effectType, 'damage');
+  assert.equal(criadorSteps[1].isAoe, true);
+  assert.equal(criadorSteps[1].pillLabel, '⚡ ENTRADA!');
+  assert.equal(criadorSteps[1].targets.length, 3, 'All 3 AoE targets fire in one simultaneous fan');
+  assert.equal(criadorSteps[1].targets.find((t) => t.targetUid === 'e_thomas')?.shieldBroken, true);
+  assert.equal(criadorSteps[1].targets.find((t) => t.targetUid === 'e_jon')?.killed, true);
+
+  // 3. AoE fan geometry separates outer beams laterally
+  const arcLeft = computeProjectileArc({ x: 180, y: 380 }, { x: 80, y: 180 }, 0, 3);
+  const arcCenter = computeProjectileArc({ x: 180, y: 380 }, { x: 180, y: 180 }, 1, 3);
+  const arcRight = computeProjectileArc({ x: 180, y: 380 }, { x: 280, y: 180 }, 2, 3);
+  assert.notEqual(arcLeft.control.x, arcLeft.from.x);
+  assert.equal(arcCenter.control.x, 180);
+  assert.ok(arcLeft.pathD.startsWith('M ') && arcRight.pathD.includes(' Q '));
+
+  // 4. End-turn Maga + 2+ Suporte synergy: deduplicates companion "+1 HP Herói" echo and supplies sourceUid
+  let endTurnMatch = createArenaMatch({
+    playerCards: [{ card: maga, stage: 1 }],
+    enemyCards: [{ card: thomas, stage: 1 }],
+    playerGoesFirst: true,
+    rng: () => 0.1,
+  });
+  endTurnMatch = {
+    ...endTurnMatch,
+    activeSide: 'player',
+    recentEvents: [],
+    player: {
+      ...endTurnMatch.player,
+      heroHp: 15,
+      board: [
+        makeMinion(maga, 'p_maga', { hp: 4, maxHp: 4 }),
+        makeMinion(davisao, 'p_dav', { hp: 2, maxHp: 3 }),
+      ],
+    },
+    enemy: {
+      ...endTurnMatch.enemy,
+      deck: [makeHand(thomas, 'e_d1')],
+    },
+  };
+  const afterEnd = endTurn(endTurnMatch);
+  const endSteps = buildPassiveAnimationSteps(afterEnd.recentEvents);
+  assert.equal(endSteps.length, 2, 'Maga hero heal (deduped) + 2+ Suporte ally heal = 2 clean sequential steps');
+  assert.equal(endSteps[0].sourceUid, 'p_maga');
+  assert.equal(endSteps[0].targets[0].targetUid, 'player_hero');
+  assert.equal(endSteps[0].effectType, 'heal');
+  assert.equal(endSteps[0].pillLabel, '💚 CURA!');
+  assert.equal(endSteps[1].sourceUid, 'p_maga', '2+ Suporte synergy uses a real Suporte minion on board as origin');
+  assert.equal(endSteps[1].targets[0].targetUid, 'p_dav');
+  assert.equal(endSteps[1].effectType, 'heal');
+  assert.equal(endSteps[1].pillLabel, '✨ SINERGIA!');
+
+  // 5. Effect type classification: HP buff = heal (green/gold), ATK buff = buff_atk (amber/gold)
+  assert.equal(
+    classifyPassiveEffectType({
+      id: 1,
+      targetUid: 'p_1',
+      sourceUid: 'p_dav',
+      side: 'player',
+      text: '+1 HP',
+      tone: 'buff',
+      kind: 'passive',
+      badge: 'ENTRADA',
+    }),
+    'heal'
+  );
+  assert.equal(
+    classifyPassiveEffectType({
+      id: 2,
+      targetUid: 'p_erick',
+      sourceUid: 'p_erick',
+      side: 'player',
+      text: '+1 ATQ',
+      tone: 'buff',
+      kind: 'passive',
+      badge: 'PASSIVA',
+    }),
+    'buff_atk'
+  );
+});
+
+test('Accessory system: deck sanitization, onboarding exclusion, repository persistence, shuffle (9 cards), anti-deadlock, Amizade rules, and AI', () => {
+  const amizade = INITIAL_CARDS.find((c) => c.id === AMIZADE_CARD_ID)!;
+  const yago = INITIAL_CARDS.find((c) => c.id === 'yago_t1')!;
+  const victor = INITIAL_CARDS.find((c) => c.id === 'victor_t1')!;
+  const pinto = INITIAL_CARDS.find((c) => c.id === 'pinto_t1')!;
+  const maga = INITIAL_CARDS.find((c) => c.id === 'maga_t1')!;
+  const renan = INITIAL_CARDS.find((c) => c.id === 'renan_sousa_t1')!;
+  const davisao = INITIAL_CARDS.find((c) => c.id === 'davisao_t1')!;
+  const jonathan = INITIAL_CARDS.find((c) => c.id === 'jonathan_t1')!;
+  const thomas = INITIAL_CARDS.find((c) => c.id === 'thomas_t1')!;
+  const nowIso = '2026-12-21T12:00:00.000Z';
+
+  assert.ok(amizade);
+  assert.equal(amizade.cardKind, 'acessorio');
+  assert.equal(amizade.cost, 2);
+  assert.equal(amizade.rarity, 'rara');
+
+  const invWithAccessory: PersistedAppState['inventory'] = {
+    [AMIZADE_CARD_ID]: { cardId: AMIZADE_CARD_ID, copies: 2, stage: 1, unlockedAt: nowIso },
+    yago_t1: { cardId: 'yago_t1', copies: 2, stage: 1, unlockedAt: nowIso },
+    victor_t1: { cardId: 'victor_t1', copies: 2, stage: 1, unlockedAt: nowIso },
+    pinto_t1: { cardId: 'pinto_t1', copies: 2, stage: 1, unlockedAt: nowIso },
+    maga_t1: { cardId: 'maga_t1', copies: 1, stage: 1, unlockedAt: nowIso },
+  };
+
+  // 1. sanitizeDeckIds rejects accessories from the main 8-character list
+  const sanitizedMain = sanitizeDeckIds(
+    [AMIZADE_CARD_ID, 'yago_t1', AMIZADE_CARD_ID, 'victor_t1', 'pinto_t1'],
+    invWithAccessory,
+    INITIAL_CARDS
+  );
+  assert.deepEqual(sanitizedMain, ['yago_t1', 'victor_t1', 'pinto_t1']);
+  assert.equal(sanitizedMain.includes(AMIZADE_CARD_ID), false);
+
+  // 2. sanitizeAccessoryId accepts only an owned accessory card and returns null otherwise
+  assert.equal(sanitizeAccessoryId(AMIZADE_CARD_ID, invWithAccessory, INITIAL_CARDS), AMIZADE_CARD_ID);
+  assert.equal(sanitizeAccessoryId(AMIZADE_CARD_ID, {}, INITIAL_CARDS), null, 'Unowned accessory returns null');
+  assert.equal(sanitizeAccessoryId('yago_t1', invWithAccessory, INITIAL_CARDS), null, 'Minion card is rejected as accessory');
+  assert.equal(sanitizeAccessoryId('non_existent', invWithAccessory, INITIAL_CARDS), null);
+  assert.equal(sanitizeAccessoryId(null, invWithAccessory, INITIAL_CARDS), null);
+  assert.equal(sanitizeAccessoryId(undefined, invWithAccessory, INITIAL_CARDS), null);
+
+  // 3. Onboarding ignores accessories in minimum 8-card count and starter selection
+  const starters = getStarterEligibleCards(INITIAL_CARDS);
+  assert.equal(starters.some((c) => c.cardKind === 'acessorio'), false);
+  // invWithAccessory has yago(2) + victor(2) + pinto(2) + maga(1) = 7 usable minions (amizade's 2 copies must NOT count!)
+  assert.equal(getUsableDeckCardCount(INITIAL_CARDS, invWithAccessory), 7);
+  const guidance = getDeckReadinessGuidance(INITIAL_CARDS, invWithAccessory, []);
+  assert.deepEqual(guidance, { status: 'need_cards', cardCount: 7, targetCount: 8 });
+
+  // Repository persistence preserves accessoryCardId and defaults legacy decks to null
+  const starterState = createStarterState();
+  const stateWithInv: PersistedAppState = { ...starterState, inventory: invWithAccessory };
+  const saved = saveDeck(
+    stateWithInv,
+    {
+      name: 'Deck Irmãos',
+      cardIds: ['yago_t1', 'victor_t1', AMIZADE_CARD_ID],
+      accessoryCardId: AMIZADE_CARD_ID,
+    },
+    true
+  );
+  assert.deepEqual(saved.savedDeck.cardIds, ['yago_t1', 'victor_t1']);
+  assert.equal(saved.savedDeck.accessoryCardId, AMIZADE_CARD_ID);
+
+  const migratedLegacy = migrateRemovedVariants({
+    ...stateWithInv,
+    savedDecks: [
+      { id: 'legacy_1', name: 'Antigo', cardIds: ['yago_t1'], updatedAt: nowIso },
+      saved.savedDeck,
+    ],
+  });
+  assert.equal(migratedLegacy.savedDecks[0].accessoryCardId, null);
+  assert.equal(migratedLegacy.savedDecks[1].accessoryCardId, AMIZADE_CARD_ID);
+
+  // 4. createArenaMatch shuffles the optional accessory into the deck (9 total cards)
+  const eightPlayerCards = [
+    { card: yago, stage: 1 as const },
+    { card: victor, stage: 1 as const },
+    { card: pinto, stage: 1 as const },
+    { card: maga, stage: 1 as const },
+    { card: renan, stage: 1 as const },
+    { card: davisao, stage: 1 as const },
+    { card: jonathan, stage: 1 as const },
+    { card: thomas, stage: 1 as const },
+  ];
+  const match9 = createArenaMatch({
+    playerCards: eightPlayerCards,
+    playerAccessory: { card: amizade, stage: 1 },
+    enemyCards: eightPlayerCards,
+    playerGoesFirst: true,
+    rng: () => 0.42,
+  });
+  const totalPlayerCards = match9.player.hand.length + match9.player.deck.length;
+  assert.equal(totalPlayerCards, 9, '8 character cards + 1 accessory = 9 total drawable cards');
+  assert.equal(
+    [...match9.player.hand, ...match9.player.deck].filter((c) => c.cardKind === 'acessorio').length,
+    1
+  );
+
+  // 5. isOutOfResources returns true when board is empty and only accessories remain in hand/deck (no deadlock)
+  const amizadeHand = makeHandCardFromDef(amizade, 'h_acc_1');
+  assert.equal(isOutOfResources({ board: [], hand: [amizadeHand], deck: [] }), true);
+  assert.equal(isOutOfResources({ board: [], hand: [], deck: [amizadeHand] }), true);
+  assert.equal(isOutOfResources({ board: [], hand: [amizadeHand], deck: [amizadeHand] }), true);
+  assert.equal(
+    isOutOfResources({ board: [makeMinion(yago, 'm_yago')], hand: [amizadeHand], deck: [] }),
+    false
+  );
+  assert.equal(
+    isOutOfResources({ board: [], hand: [amizadeHand, makeHandCardFromDef(renan, 'h_r')], deck: [] }),
+    false
+  );
+
+  // Also verify immediate defeat resolves when last board minion dies leaving only Amizade in hand
+  let deadlockMatch = createArenaMatch({
+    playerCards: [{ card: jonathan, stage: 1 }],
+    enemyCards: [{ card: pinto, stage: 1 }],
+    playerGoesFirst: true,
+    rng: () => 0.1,
+  });
+  deadlockMatch = {
+    ...deadlockMatch,
+    activeSide: 'player',
+    winner: null,
+    player: {
+      ...deadlockMatch.player,
+      mana: 10,
+      heroHp: 20,
+      board: [makeMinion(jonathan, 'p_last_jon', { attack: 2, hp: 1, maxHp: 1 })],
+      hand: [makeHandCardFromDef(amizade, 'p_stuck_acc')],
+      deck: [],
+    },
+    enemy: {
+      ...deadlockMatch.enemy,
+      heroHp: 20,
+      board: [makeMinion(pinto, 'e_big_pinto', { attack: 3, hp: 5, maxHp: 5 })],
+      hand: [makeHandCardFromDef(pinto, 'e_h_1')],
+      deck: [],
+    },
+  };
+  deadlockMatch = executeAttack(deadlockMatch, 'p_last_jon', { type: 'minion', uid: 'e_big_pinto' });
+  assert.equal(deadlockMatch.player.board.length, 0);
+  assert.equal(deadlockMatch.player.hand.length, 1);
+  assert.equal(deadlockMatch.winner, 'enemy', 'Holding only Amizade with empty board triggers immediate defeat');
+
+  // 6. Amizade rules:
+  const makeAmizadeScenario = (board: BoardMinion[]) => ({
+    ...deadlockMatch,
+    activeSide: 'player' as const,
+    winner: null,
+    recentEvents: [],
+    player: {
+      ...deadlockMatch.player,
+      mana: 5,
+      maxMana: 5,
+      board,
+      hand: [makeHandCardFromDef(amizade, 'h_amizade')],
+      deck: [makeHandCardFromDef(renan, 'd_keep_alive')],
+    },
+    enemy: {
+      ...deadlockMatch.enemy,
+      board: [makeMinion(pinto, 'e_p1')],
+      hand: [makeHandCardFromDef(pinto, 'e_h1')],
+      deck: [makeHandCardFromDef(pinto, 'e_d1')],
+    },
+  });
+
+  // 6a. Blocked on empty board (0 allies)
+  const emptyBoardMatch = makeAmizadeScenario([]);
+  const afterEmpty = playHandCard(emptyBoardMatch, 'h_amizade');
+  assert.equal(afterEmpty, emptyBoardMatch, 'Amizade must be blocked when board is empty');
+  assert.equal(afterEmpty.player.mana, 5);
+  assert.equal(afterEmpty.player.hand.length, 1);
+
+  // 6b. +1/+1 without Shield with 1 ally
+  const oneAllyMatch = makeAmizadeScenario([makeMinion(pinto, 'p_1', { attack: 2, hp: 5, maxHp: 5, shield: false })]);
+  const afterOne = playHandCard(oneAllyMatch, 'h_amizade');
+  assert.equal(afterOne.player.mana, 3, 'Costs 2 Mana');
+  assert.equal(afterOne.player.hand.length, 0, 'Consumed after single use');
+  assert.equal(afterOne.player.board.length, 1, 'Does not occupy a board slot');
+  assert.equal(afterOne.player.board[0].attack, 3);
+  assert.equal(afterOne.player.board[0].hp, 6);
+  assert.equal(afterOne.player.board[0].maxHp, 6);
+  assert.equal(afterOne.player.board[0].shield, false);
+  assert.deepEqual(afterOne.player.board[0].appliedAccessories, [AMIZADE_CARD_ID]);
+  assert.equal(afterOne.player.board[0].appliedAccessorySynergy, undefined);
+  const oneEvent = afterOne.recentEvents.find((e) => e.kind === 'accessory');
+  assert.ok(oneEvent);
+  assert.equal(oneEvent.tone, 'buff');
+  assert.equal(oneEvent.badge, 'ACESSÓRIO');
+
+  // 6c. +1/+1 without Shield with 3 allies (including Yago + Victor + 3rd ally -> NO duo synergy!)
+  const trioMatch = makeAmizadeScenario([
+    makeMinion(yago, 'p_yago', { attack: 5, hp: 6, maxHp: 6, shield: false }),
+    makeMinion(victor, 'p_victor', { attack: 4, hp: 5, maxHp: 5, shield: false }),
+    makeMinion(maga, 'p_maga', { attack: 1, hp: 4, maxHp: 4, shield: false }),
+  ]);
+  const afterTrio = playHandCard(trioMatch, 'h_amizade');
+  assert.equal(afterTrio.player.board[0].attack, 6);
+  assert.equal(afterTrio.player.board[0].hp, 7);
+  assert.equal(afterTrio.player.board[0].shield, false, 'Yago + Victor + 3rd ally must NOT grant Shield');
+  assert.equal(afterTrio.player.board[1].attack, 5);
+  assert.equal(afterTrio.player.board[1].hp, 6);
+  assert.equal(afterTrio.player.board[1].shield, false);
+  assert.equal(afterTrio.player.board[2].attack, 2);
+  assert.equal(afterTrio.player.board[2].hp, 5);
+  assert.equal(afterTrio.player.board[2].shield, false);
+  assert.equal(afterTrio.recentEvents.every((e) => e.kind === 'accessory' && e.tone === 'buff' && e.badge === 'ACESSÓRIO'), true);
+
+  // 6d. +2/+2 and Shield when Yago and Victor are the ONLY allies on board!
+  const duoMatch = makeAmizadeScenario([
+    makeMinion(yago, 'p_yago', { attack: 5, hp: 6, maxHp: 6, shield: false }),
+    makeMinion(victor, 'p_victor', { attack: 4, hp: 5, maxHp: 5, shield: false }),
+  ]);
+  const afterDuo = playHandCard(duoMatch, 'h_amizade');
+  assert.equal(afterDuo.player.board[0].attack, 7);
+  assert.equal(afterDuo.player.board[0].hp, 8);
+  assert.equal(afterDuo.player.board[0].maxHp, 8);
+  assert.equal(afterDuo.player.board[0].shield, true);
+  assert.deepEqual(afterDuo.player.board[0].appliedAccessories, [AMIZADE_CARD_ID]);
+  assert.equal(afterDuo.player.board[0].appliedAccessorySynergy, true);
+  assert.equal(afterDuo.player.board[1].attack, 6);
+  assert.equal(afterDuo.player.board[1].hp, 7);
+  assert.equal(afterDuo.player.board[1].maxHp, 7);
+  assert.equal(afterDuo.player.board[1].shield, true);
+  assert.deepEqual(afterDuo.player.board[1].appliedAccessories, [AMIZADE_CARD_ID]);
+  assert.equal(afterDuo.player.board[1].appliedAccessorySynergy, true);
+  const duoEvents = afterDuo.recentEvents.filter((e) => e.kind === 'accessory');
+  assert.equal(duoEvents.length, 2);
+  assert.equal(duoEvents.every((e) => e.tone === 'synergy' && e.badge === 'SINERGIA'), true);
+
+  // 6e. Playable even on a FULL board (4/4)
+  const fullBoardMatch = makeAmizadeScenario([
+    makeMinion(renan, 'p_1', { attack: 1, hp: 2, maxHp: 2 }),
+    makeMinion(maga, 'p_2', { attack: 1, hp: 4, maxHp: 4 }),
+    makeMinion(davisao, 'p_3', { attack: 2, hp: 3, maxHp: 3 }),
+    makeMinion(pinto, 'p_4', { attack: 2, hp: 5, maxHp: 5 }),
+  ]);
+  const afterFull = playHandCard(fullBoardMatch, 'h_amizade');
+  assert.equal(afterFull.player.board.length, 4);
+  assert.equal(afterFull.player.hand.length, 0);
+  assert.equal(afterFull.player.mana, 3);
+  assert.deepEqual(
+    afterFull.player.board.map((m) => [m.attack, m.hp]),
+    [
+      [2, 3],
+      [2, 5],
+      [3, 4],
+      [3, 6],
+    ]
+  );
+
+  // 7. AI behavior with accessories: never summons on empty board; prioritizes Amizade on Yago+Victor duo
+  const aiEmptyBoard = {
+    ...deadlockMatch,
+    activeSide: 'enemy' as const,
+    winner: null,
+    enemy: {
+      ...deadlockMatch.enemy,
+      mana: 5,
+      maxMana: 5,
+      board: [],
+      hand: [makeHandCardFromDef(amizade, 'e_acc')],
+      deck: [makeHandCardFromDef(pinto, 'e_d1')],
+    },
+  };
+  assert.deepEqual(chooseNextAiAction(aiEmptyBoard), { type: 'end_turn' });
+
+  const aiSynergyBoard = {
+    ...aiEmptyBoard,
+    enemy: {
+      ...aiEmptyBoard.enemy,
+      mana: 5,
+      maxMana: 5,
+      board: [makeMinion(yago, 'e_yago'), makeMinion(victor, 'e_victor')],
+      hand: [makeHandCardFromDef(pinto, 'e_pinto_h'), makeHandCardFromDef(amizade, 'e_acc')],
+    },
+  };
+  assert.deepEqual(chooseNextAiAction(aiSynergyBoard), {
+    type: 'play_card',
+    handUid: 'e_acc',
+  });
 });

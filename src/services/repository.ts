@@ -13,6 +13,7 @@ import { generateBoosterPack } from '../game/packs';
 import {
   MAX_DECK_SIZE,
   MAX_SAVED_DECKS,
+  sanitizeAccessoryId,
   sanitizeDeckIds,
   type SavedDeck,
 } from '../game/decks';
@@ -29,7 +30,7 @@ import { isSupabaseConfigured, supabase } from './supabase';
 
 const STORAGE_KEY = 'amigodex_palheimmon_t1_v1';
 
-export { MAX_DECK_SIZE, MAX_SAVED_DECKS, sanitizeDeckIds, type SavedDeck };
+export { MAX_DECK_SIZE, MAX_SAVED_DECKS, sanitizeAccessoryId, sanitizeDeckIds, type SavedDeck };
 
 export interface DevFlags {
   devModeEnabled: boolean;
@@ -134,7 +135,7 @@ export function migrateRemovedVariants(state: PersistedAppState): PersistedAppSt
   const fallbackDeck =
     migratedLegacyDeck.length > 0
       ? migratedLegacyDeck
-      : Object.keys(migratedInventory).slice(0, MAX_DECK_SIZE);
+      : sanitizeDeckIds(Object.keys(migratedInventory), migratedInventory, catalog);
 
   const nowIso = new Date().toISOString();
   const rawSavedDecks = Array.isArray(state.savedDecks) ? state.savedDecks : [];
@@ -153,6 +154,11 @@ export function migrateRemovedVariants(state: PersistedAppState): PersistedAppSt
         migratedInventory,
         catalog
       ),
+      accessoryCardId: sanitizeAccessoryId(
+        deck.accessoryCardId ?? null,
+        migratedInventory,
+        catalog
+      ),
       updatedAt: typeof deck.updatedAt === 'string' ? deck.updatedAt : nowIso,
     }));
 
@@ -166,6 +172,7 @@ export function migrateRemovedVariants(state: PersistedAppState): PersistedAppSt
             id: 'deck_principal',
             name: 'Deck Principal',
             cardIds: fallbackDeck,
+            accessoryCardId: null,
             updatedAt: nowIso,
           },
         ]
@@ -675,7 +682,14 @@ export function updateActiveDeck(state: PersistedAppState, cardIds: string[]): P
   const activeId = state.activeDeckId || state.savedDecks[0]?.id || 'deck_principal';
   const nowIso = new Date().toISOString();
   const nextSaved = state.savedDecks.map((d) =>
-    d.id === activeId ? { ...d, cardIds: validIds, updatedAt: nowIso } : d
+    d.id === activeId
+      ? {
+          ...d,
+          cardIds: validIds,
+          accessoryCardId: sanitizeAccessoryId(d.accessoryCardId ?? null, state.inventory, catalog),
+          updatedAt: nowIso,
+        }
+      : d
   );
 
   const nextState: PersistedAppState = {
@@ -691,7 +705,7 @@ export function updateActiveDeck(state: PersistedAppState, cardIds: string[]): P
 
 export function saveDeck(
   state: PersistedAppState,
-  payload: { id?: string; name: string; cardIds: string[] },
+  payload: { id?: string; name: string; cardIds: string[]; accessoryCardId?: string | null },
   setAsActive = false
 ): { nextState: PersistedAppState; savedDeck: SavedDeck } {
   const catalog = mergeCatalog(state.customCards);
@@ -703,6 +717,14 @@ export function saveDeck(
     ? state.savedDecks.findIndex((d) => d.id === payload.id)
     : -1;
 
+  const rawAccessoryId =
+    payload.accessoryCardId !== undefined
+      ? payload.accessoryCardId
+      : existingIdx !== -1
+      ? state.savedDecks[existingIdx].accessoryCardId ?? null
+      : null;
+  const cleanAccessoryId = sanitizeAccessoryId(rawAccessoryId, state.inventory, catalog);
+
   let nextSavedDecks = [...state.savedDecks];
   let savedDeck: SavedDeck;
 
@@ -711,13 +733,20 @@ export function saveDeck(
       ...nextSavedDecks[existingIdx],
       name: cleanName,
       cardIds: cleanIds,
+      accessoryCardId: cleanAccessoryId,
       updatedAt: nowIso,
     };
     nextSavedDecks[existingIdx] = savedDeck;
   } else {
     if (nextSavedDecks.length >= MAX_SAVED_DECKS) {
       const target = nextSavedDecks[nextSavedDecks.length - 1];
-      savedDeck = { ...target, name: cleanName, cardIds: cleanIds, updatedAt: nowIso };
+      savedDeck = {
+        ...target,
+        name: cleanName,
+        cardIds: cleanIds,
+        accessoryCardId: cleanAccessoryId,
+        updatedAt: nowIso,
+      };
       nextSavedDecks[nextSavedDecks.length - 1] = savedDeck;
     } else {
       const newId = payload.id || `deck_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -725,6 +754,7 @@ export function saveDeck(
         id: newId,
         name: cleanName,
         cardIds: cleanIds,
+        accessoryCardId: cleanAccessoryId,
         updatedAt: nowIso,
       };
       nextSavedDecks = [...nextSavedDecks, savedDeck];

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowLeft,
   Check,
@@ -10,11 +10,10 @@ import {
   HelpCircle,
   Layers,
   RotateCcw,
-  Share2,
   Sparkles,
 } from 'lucide-react';
 import { soundFx } from '../game/audio';
-import { RARITY_META } from '../game/cards';
+import { AMIZADE_CARD_ID, RARITY_META } from '../game/cards';
 import {
   WEEKLY_COIN_PACK_COST,
   canBuyWeeklyCoinPack,
@@ -32,12 +31,14 @@ import {
   getCarouselSignedOffset,
   wrapCarouselIndex,
 } from '../game/packGesture';
-import type { PackPullItem, PlayerProfile, Rarity } from '../game/types';
-import { HextechCard } from './HextechCard';
-import { HextechCornerOrnaments } from './HextechCornerOrnaments';
+import type { EvolutionStage, PackPullItem, PlayerProfile, Rarity, UserCardState } from '../game/types';
+import { AmigoCard } from './AmigoCard';
+import { CardCornerOrnaments } from './CardCornerOrnaments';
+import { HextechCardBack } from './HextechCardBack';
 
 interface PackOpenerProps {
   profile: PlayerProfile;
+  inventory?: Record<string, UserCardState>;
   devInfinitePacks?: boolean;
   onOpenPack: (source: 'daily' | 'coins') => { pulls: PackPullItem[]; error?: string };
   onGoToAlbum: () => void;
@@ -45,45 +46,115 @@ interface PackOpenerProps {
 
 type PackPhase = 'carousel' | 'focus' | 'ripping' | 'stack' | 'summary';
 
-function getRarityAuraStyle(rarity: Rarity) {
-  if (rarity === 'mitica' || rarity === 'epica') {
+interface RarityAuraConfig {
+  glow: string;
+  ringColor: string;
+  borderGlow: string;
+  particleCount: number;
+  particleColors: string[];
+  doubleRing: boolean;
+  spreadX: number;
+  spreadY: number;
+}
+
+function getRarityAuraStyle(rarity: Rarity): RarityAuraConfig {
+  if (rarity === 'mitica') {
     return {
-      glow: 'radial-gradient(circle, rgba(246,226,165,0.62) 0%, rgba(245,158,11,0.28) 45%, transparent 74%)',
-      particles: true,
+      glow: 'radial-gradient(circle, rgba(255,243,196,0.78) 0%, rgba(245,158,11,0.44) 40%, rgba(56,189,248,0.16) 64%, transparent 78%)',
+      ringColor: '#FDE68A',
+      borderGlow: '0 0 36px 6px rgba(246,226,165,0.68), 0 0 18px 2px rgba(245,158,11,0.58)',
+      particleCount: 20,
+      particleColors: ['#FFF8DC', '#F6E2A5', '#F59E0B', '#7DD3FC'],
+      doubleRing: true,
+      spreadX: 168,
+      spreadY: 196,
+    };
+  }
+  if (rarity === 'epica') {
+    return {
+      glow: 'radial-gradient(circle, rgba(192,132,252,0.72) 0%, rgba(168,85,247,0.38) 44%, rgba(246,226,165,0.12) 64%, transparent 76%)',
+      ringColor: '#C084FC',
+      borderGlow: '0 0 30px 4px rgba(168,85,247,0.62), 0 0 14px 1px rgba(216,180,254,0.48)',
+      particleCount: 14,
+      particleColors: ['#E9D5FF', '#C084FC', '#A855F7', '#F6E2A5'],
+      doubleRing: true,
+      spreadX: 150,
+      spreadY: 175,
     };
   }
   if (rarity === 'rara') {
     return {
-      glow: 'radial-gradient(circle, rgba(168,85,247,0.52) 0%, rgba(56,189,248,0.22) 48%, transparent 74%)',
-      particles: false,
+      glow: 'radial-gradient(circle, rgba(125,211,252,0.66) 0%, rgba(56,189,248,0.32) 46%, rgba(37,99,235,0.14) 66%, transparent 78%)',
+      ringColor: '#7DD3FC',
+      borderGlow: '0 0 26px 3px rgba(56,189,248,0.58)',
+      particleCount: 10,
+      particleColors: ['#E0F2FE', '#7DD3FC', '#38BDF8'],
+      doubleRing: false,
+      spreadX: 138,
+      spreadY: 162,
     };
   }
   if (rarity === 'incomum') {
     return {
-      glow: 'radial-gradient(circle, rgba(56,189,248,0.45) 0%, rgba(14,165,233,0.16) 48%, transparent 74%)',
-      particles: false,
+      glow: 'radial-gradient(circle, rgba(56,189,248,0.46) 0%, rgba(14,165,233,0.2) 48%, transparent 74%)',
+      ringColor: '#38BDF8',
+      borderGlow: '0 0 20px 2px rgba(56,189,248,0.38)',
+      particleCount: 6,
+      particleColors: ['#BAE6FD', '#38BDF8'],
+      doubleRing: false,
+      spreadX: 118,
+      spreadY: 138,
     };
   }
   return {
-    glow: 'radial-gradient(circle, rgba(148,163,184,0.28) 0%, transparent 68%)',
-    particles: false,
+    glow: 'radial-gradient(circle, rgba(148,163,184,0.28) 0%, rgba(100,116,139,0.1) 46%, transparent 70%)',
+    ringColor: 'rgba(203,213,225,0.5)',
+    borderGlow: '0 0 14px 1px rgba(148,163,184,0.22)',
+    particleCount: 0,
+    particleColors: ['#CBD5E1'],
+    doubleRing: false,
+    spreadX: 100,
+    spreadY: 120,
   };
 }
 
-function getEvolutionIndicatorText(item: PackPullItem): string {
-  if (item.newStage > item.previousStage) {
-    return `Evolui p/ E${item.newStage}!`;
-  }
-  const info = getNextStageInfo(item.newStage, item.newCopies);
+const RIP_PARTICLES = Array.from({ length: 20 }, (_, i) => {
+  const spreadRatio = (i / 19) * 2 - 1; // -1..1
+  const fanAngle = -Math.PI / 2 + spreadRatio * (Math.PI * 0.62) + (i % 2 === 0 ? -0.06 : 0.06);
+  const dist = 105 + (i % 4) * 34;
+  return {
+    id: i,
+    tx: Math.cos(fanAngle) * dist,
+    ty: Math.sin(fanAngle) * (dist * 0.9) + (i % 3 === 0 ? 18 : -10),
+    size: i % 3 === 0 ? 9 : 6,
+    isGold: i % 2 === 0,
+    isDiamond: i % 3 !== 1,
+    delay: (i % 4) * 0.025,
+    rot: (i % 2 === 0 ? 1 : -1) * (90 + (i % 3) * 45),
+  };
+});
+
+const STACK_FAN_POSES = [
+  { x: -34, y: 122, rotate: -18 },
+  { x: -12, y: 132, rotate: -6 },
+  { x: 14, y: 132, rotate: 7 },
+  { x: 36, y: 122, rotate: 19 },
+];
+
+function getSummaryCopyText(item: PackPullItem, currentStage: EvolutionStage): string {
+  const info = getNextStageInfo(currentStage, item.newCopies);
   if (!info.nextStage || !info.requiredCopies) {
-    return `E4 Máximo (${item.newCopies}x)`;
+    return 'Máximo';
   }
-  const prefix = item.isNew ? 'NOVA!' : '+1 cópia';
-  return `${prefix} • ${item.newCopies}/${info.requiredCopies} p/ E${info.nextStage}`;
+  if (item.isNew) {
+    return `${item.newCopies}/${info.requiredCopies}`;
+  }
+  return `+1 cópia · ${item.newCopies}/${info.requiredCopies}`;
 }
 
 export const PackOpener: React.FC<PackOpenerProps> = ({
   profile,
+  inventory,
   devInfinitePacks = false,
   onOpenPack,
   onGoToAlbum,
@@ -96,27 +167,41 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
   const [showPityHelp, setShowPityHelp] = useState(false);
   const [now, setNow] = useState<Date>(() => new Date());
 
+  const prefersReducedMotion = Boolean(useReducedMotion());
+
   // Carousel drag tracking
   const carouselDragStartX = useRef<number | null>(null);
   const carouselDragged = useRef(false);
 
-  // Focus tear gesture state
+  // Focus tear gesture & anticipation state
   const packSurfaceRef = useRef<HTMLDivElement>(null);
   const tearDragOriginX = useRef<number | null>(null);
+  const tearDragMaxDeltaRef = useRef(0);
+  const tearingLockRef = useRef(false);
+  const timersRef = useRef<number[]>([]);
+  const chargeRafRef = useRef<number | null>(null);
   const [isTearing, setIsTearing] = useState(false);
+  const [isCharging, setIsCharging] = useState(false);
   const [tearProgress, setTearProgress] = useState(0);
   const [sparks, setSparks] = useState<{ id: number; xPct: number; dx: number; dy: number }[]>([]);
 
   // Stack reveal state
   const [stackIdx, setStackIdx] = useState(0);
   const [cardFlipped, setCardFlipped] = useState(false);
+  const [fanInActive, setFanInActive] = useState(false);
   const cardDragOriginX = useRef<number | null>(null);
 
-  // Summary share confirmation
-  const [shareCopied, setShareCopied] = useState(false);
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false
   );
+
+  const scheduleTimer = (fn: () => void, ms: number) => {
+    const id = window.setTimeout(() => {
+      timersRef.current = timersRef.current.filter((t) => t !== id);
+      fn();
+    }, ms);
+    timersRef.current.push(id);
+  };
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 1000);
@@ -127,6 +212,12 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
     return () => {
       window.clearInterval(timer);
       mq.removeEventListener('change', onMqChange);
+      timersRef.current.forEach((t) => window.clearTimeout(t));
+      timersRef.current = [];
+      if (chargeRafRef.current !== null) {
+        window.cancelAnimationFrame(chargeRafRef.current);
+        chargeRafRef.current = null;
+      }
     };
   }, []);
 
@@ -148,6 +239,7 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
 
   const activeTheme = CAROUSEL_PACK_THEMES[activePackIdx];
   const pityDotsFilled = Math.min(5, profile.packsSinceRare + 1);
+  const ownsAmizade = (inventory?.[AMIZADE_CARD_ID]?.copies ?? 0) > 0;
 
   const rotateCarousel = (delta: number) => {
     soundFx.playCarouselTick();
@@ -162,46 +254,100 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
     setSelectedSource(chosenSource);
     setTearProgress(0);
     setIsTearing(false);
+    setIsCharging(false);
+    tearingLockRef.current = false;
     setSparks([]);
     setPhase('focus');
   };
 
   const spawnSpark = (xPct: number) => {
+    if (prefersReducedMotion) return;
     const id = Date.now() + Math.floor(Math.random() * 10000);
-    const dx = (Math.random() - 0.5) * 34;
-    const dy = -12 - Math.random() * 28;
-    setSparks((prev) => [...prev.slice(-10), { id, xPct, dx, dy }]);
-    setTimeout(() => {
+    const dx = (Math.random() - 0.5) * 38;
+    const dy = -14 - Math.random() * 32;
+    setSparks((prev) => [...prev.slice(-12), { id, xPct, dx, dy }]);
+    scheduleTimer(() => {
       setSparks((prev) => prev.filter((s) => s.id !== id));
     }, 450);
   };
 
   const completeTear = () => {
+    if (tearingLockRef.current) return;
+    tearingLockRef.current = true;
+
     const res = onOpenPack(effectiveSource);
     if (res.error || res.pulls.length === 0) {
       setErrorMsg(res.error ?? 'Erro ao abrir pacote.');
       setTearProgress(0);
       setIsTearing(false);
+      setIsCharging(false);
+      tearingLockRef.current = false;
       setPhase('carousel');
       return;
     }
 
-    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      navigator.vibrate(30);
+    if (!prefersReducedMotion && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(32);
     }
     soundFx.playPackTear();
 
     setPulls(res.pulls);
     setStackIdx(0);
     setCardFlipped(false);
-    setShareCopied(false);
     setIsTearing(false);
+    setIsCharging(false);
     setTearProgress(1);
     setPhase('ripping');
 
-    setTimeout(() => {
+    const ripDurationMs = prefersReducedMotion ? 190 : 680;
+    scheduleTimer(() => {
+      setFanInActive(!prefersReducedMotion);
       setPhase('stack');
-    }, 860);
+      tearingLockRef.current = false;
+      if (!prefersReducedMotion) {
+        scheduleTimer(() => setFanInActive(false), 680);
+      }
+    }, ripDurationMs);
+  };
+
+  /**
+   * Quick-tap / single-click fallback: runs a tactile ~250ms anticipation sweep
+   * (subtle shake + gold/cyan glowing seam) before triggering the tear explosion.
+   */
+  const startAnticipationTear = () => {
+    if (phase !== 'focus' || isCharging || tearingLockRef.current) return;
+    if (prefersReducedMotion) {
+      setIsCharging(true);
+      setTearProgress(1);
+      scheduleTimer(() => {
+        completeTear();
+      }, 110);
+      return;
+    }
+
+    setIsCharging(true);
+    const startTime = performance.now();
+    const durationMs = 250;
+
+    const step = (nowMs: number) => {
+      const elapsed = nowMs - startTime;
+      const t = Math.min(1, elapsed / durationMs);
+      // Ease-in-out curve for crisp tactile charge
+      const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      setTearProgress(eased);
+      soundFx.playTearFriction(eased);
+      if (t < 0.96 && Math.random() < 0.65) {
+        spawnSpark(Math.round(eased * 100));
+      }
+      if (t < 1) {
+        chargeRafRef.current = window.requestAnimationFrame(step);
+      } else {
+        chargeRafRef.current = null;
+        completeTear();
+      }
+    };
+
+    chargeRafRef.current = window.requestAnimationFrame(step);
   };
 
   // === CAROUSEL POINTER GESTURES ===
@@ -226,23 +372,25 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
 
   // === FOCUS TEAR POINTER GESTURES ===
   const handleTearPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (phase !== 'focus') return;
+    if (phase !== 'focus' || isCharging || tearingLockRef.current) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     tearDragOriginX.current = e.clientX;
+    tearDragMaxDeltaRef.current = 0;
     setIsTearing(true);
   };
 
   const handleTearPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isTearing || tearDragOriginX.current === null || !packSurfaceRef.current) return;
+    if (!isTearing || isCharging || tearDragOriginX.current === null || !packSurfaceRef.current) return;
     const rect = packSurfaceRef.current.getBoundingClientRect();
     const travelWidth = Math.max(140, rect.width * 0.72);
     const dx = e.clientX - tearDragOriginX.current;
+    tearDragMaxDeltaRef.current = Math.max(tearDragMaxDeltaRef.current, Math.abs(dx));
     const nextProgress = clampTearProgress(dx / travelWidth);
     setTearProgress(nextProgress);
 
-    if (nextProgress > 0.06) {
+    if (nextProgress > 0.05) {
       soundFx.playTearFriction(nextProgress);
-      if (Math.random() < 0.55) {
+      if (Math.random() < 0.6) {
         spawnSpark(Math.round(nextProgress * 100));
       }
     }
@@ -255,12 +403,30 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
 
   const handleTearPointerEnd = () => {
     if (!isTearing) return;
+    const maxDelta = tearDragMaxDeltaRef.current;
     tearDragOriginX.current = null;
+    tearDragMaxDeltaRef.current = 0;
     setIsTearing(false);
+
+    if (tearingLockRef.current || isCharging) return;
+
+    // Quick tap / click fallback -> brief anticipation (~250ms) then tear!
+    if (maxDelta < 12 && tearProgress < 0.14) {
+      startAnticipationTear();
+      return;
+    }
+
     if (evaluateTearRelease(tearProgress) === 'complete') {
       completeTear();
     } else {
       setTearProgress(0);
+    }
+  };
+
+  const handleTearKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      startAnticipationTear();
     }
   };
 
@@ -271,8 +437,13 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
     if (!current) return;
 
     if (!cardFlipped) {
+      const isRareOrHigher =
+        current.card.rarity === 'rara' ||
+        current.card.rarity === 'epica' ||
+        current.card.rarity === 'mitica';
       setCardFlipped(true);
-      soundFx.playRarityChime(current.card.rarity);
+      soundFx.playCardFlip(isRareOrHigher);
+      scheduleTimer(() => soundFx.playRarityChime(current.card.rarity), 90);
       return;
     }
 
@@ -292,28 +463,8 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
     if (cardDragOriginX.current === null) return;
     const dx = e.clientX - cardDragOriginX.current;
     cardDragOriginX.current = null;
-    if (Math.abs(dx) >= 35 || Math.abs(dx) < 12) {
+    if (Math.abs(dx) >= 30 || Math.abs(dx) < 14) {
       advanceStack();
-    }
-  };
-
-  const handleSharePullsZap = async () => {
-    const lines = pulls.map((p) => {
-      const r = RARITY_META[p.card.rarity].label;
-      return `• ${p.card.name} (${r}) — ${getEvolutionIndicatorText(p)}`;
-    });
-    const msg = `✨ Abri um Pacote Hextech no AmigoDex (T1)!\n${lines.join('\n')}`;
-
-    try {
-      await navigator.clipboard.writeText(msg);
-      setShareCopied(true);
-      setTimeout(() => setShareCopied(false), 3000);
-    } catch {
-      // Ignore clipboard errors
-    }
-
-    if (typeof navigator !== 'undefined' && navigator.share) {
-      navigator.share({ title: 'Saque no AmigoDex', text: msg }).catch(() => {});
     }
   };
 
@@ -346,7 +497,13 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
       </div>
       {showPityHelp && (
         <p className="text-[11px] text-slate-300 bg-[#0D132B]/95 border border-[#C89B3C]/40 rounded-lg px-3 py-1.5 text-center">
-          Garantia Rara+ a cada 5 pacotes · Extra semanal: 1/sem
+          {ownsAmizade ? (
+            'Garantia Rara+ a cada 5 pacotes · Extra semanal: 1/sem'
+          ) : (
+            <>
+              5º pacote garante a carta rara <strong className="text-[#F6E2A5]">Amizade</strong> (1x por conta) · Extra semanal: 1/sem
+            </>
+          )}
         </p>
       )}
     </div>
@@ -466,7 +623,7 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
                         }}
                         className="relative w-52 sm:w-64 aspect-[3/4] rounded-xl border-2 border-[#C89B3C]/85 bg-[#0B0F20] overflow-hidden cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F6E2A5]"
                       >
-                        <HextechCornerOrnaments color={theme.accentHex} size={17} />
+                        <CardCornerOrnaments color={theme.accentHex} size={17} />
                         <img
                           src="/assets/booster-pack.webp"
                           alt={`Pacote PalHeimMon ${theme.label}`}
@@ -519,7 +676,7 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
                 transition={{ duration: 3.2, repeat: Infinity, ease: 'easeInOut' }}
                 className="relative w-56 sm:w-68 aspect-[3/4] rounded-xl border-2 border-[#C89B3C]/60 bg-[#0B0F20] overflow-hidden shadow-2xl"
               >
-                <HextechCornerOrnaments color="#E5C16C" size={18} />
+                <CardCornerOrnaments color="#E5C16C" size={18} />
                 <img
                   src="/assets/booster-pack.webp"
                   alt="Pacote Booster PalHeimMon Temporada 1"
@@ -558,64 +715,113 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
       )}
 
       {/* ============================================================
-          STAGE 2: ZOOMED FOCUS MODE + TOP-SEAM TEAR GESTURE
+          STAGE 2: ZOOMED FOCUS MODE + HORIZONTAL TEAR WITH TENSION
          ============================================================ */}
       {phase === 'focus' && (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
+          transition={{ duration: prefersReducedMotion ? 0.14 : 0.24 }}
           className="relative w-full max-w-xl rounded-xl bg-[#050814]/92 border border-[#C89B3C]/45 p-5 sm:p-7 flex flex-col items-center justify-center overflow-hidden"
         >
           <div
             className="pointer-events-none absolute inset-0"
             style={{
-              background: `radial-gradient(circle at 50% 45%, ${activeTheme.glowRgba}, transparent 62%)`,
+              background: `radial-gradient(circle at 50% 46%, ${activeTheme.glowRgba}, transparent 62%)`,
             }}
           />
 
-          <div className="relative z-10 w-full flex items-center justify-between mb-3">
+          <div className="relative z-10 w-full flex items-center justify-between mb-4">
             <button
               type="button"
-              onClick={() => setPhase('carousel')}
-              className="min-h-[38px] rounded-lg bg-[#10152B] hover:bg-[#192244] border border-[#C89B3C]/45 px-3 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
+              onClick={() => {
+                if (chargeRafRef.current !== null) {
+                  window.cancelAnimationFrame(chargeRafRef.current);
+                  chargeRafRef.current = null;
+                }
+                setIsCharging(false);
+                setIsTearing(false);
+                setTearProgress(0);
+                setPhase('carousel');
+              }}
+              className="min-h-[38px] rounded-lg bg-[#10152B] hover:bg-[#192244] border border-[#C89B3C]/45 px-3 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               <ArrowLeft className="w-4 h-4 text-[#E5C16C]" />
               <span>Voltar</span>
             </button>
 
-            <span className="text-[11px] font-mono-num uppercase text-[#E5C16C]">
+            <span className="text-[11px] font-mono-num uppercase tracking-wider text-[#E5C16C]">
               {effectiveSource === 'daily' ? 'Diário' : 'Semanal'}
             </span>
           </div>
-
-          <p className="relative z-10 text-xs text-sky-200 font-medium mb-4 text-center">
-            Deslize na aba superior para rasgar
-          </p>
 
           {/* Zoomed Interactive Booster Pack */}
           <motion.div
             ref={packSurfaceRef}
             data-testid="focus-tear-pack"
-            initial={{ scale: 0.86, y: 16 }}
-            animate={{ scale: 1, y: 0 }}
-            transition={{ type: 'spring', stiffness: 220, damping: 22 }}
+            role="button"
+            tabIndex={0}
+            aria-label="Arraste horizontalmente no selo ou toque para abrir o pacote"
+            initial={prefersReducedMotion ? { opacity: 0.6, scale: 0.96 } : { scale: 0.88, y: 16 }}
+            animate={{ scale: 1, y: 0, opacity: 1 }}
+            transition={
+              prefersReducedMotion
+                ? { duration: 0.16 }
+                : { type: 'spring', stiffness: 220, damping: 22 }
+            }
             onPointerDown={handleTearPointerDown}
             onPointerMove={handleTearPointerMove}
             onPointerUp={handleTearPointerEnd}
             onPointerCancel={handleTearPointerEnd}
-            className="relative z-20 w-[250px] sm:w-[285px] aspect-[3/4] select-none touch-none cursor-grab active:cursor-grabbing"
+            onKeyDown={handleTearKeyDown}
+            className="relative z-20 w-[250px] sm:w-[285px] aspect-[3/4] select-none touch-none cursor-grab active:cursor-grabbing rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F6E2A5] focus-visible:ring-offset-4 focus-visible:ring-offset-[#050814]"
           >
-            <div className="relative w-full h-full rounded-xl border-2 border-[#F6E2A5]/85 bg-[#0B0F20] overflow-visible shadow-2xl">
-              <HextechCornerOrnaments color={activeTheme.accentHex} size={18} />
+            {/* Subtle tension shake wrapper active while dragging or charging */}
+            <div
+              className={`relative w-full h-full rounded-xl border-2 border-[#F6E2A5]/85 bg-[#0B0F20] overflow-visible shadow-2xl ${
+                (isTearing && tearProgress > 0.03) || isCharging ? 'pack-tension-shake' : ''
+              }`}
+              style={{
+                boxShadow:
+                  tearProgress > 0.04
+                    ? `0 24px 48px -12px rgba(0,0,0,0.92), 0 0 ${Math.round(
+                        24 + tearProgress * 36
+                      )}px rgba(246,226,165,${(0.28 + tearProgress * 0.42).toFixed(2)}), 0 0 ${Math.round(
+                        18 + tearProgress * 30
+                      )}px rgba(56,189,248,${(0.25 + tearProgress * 0.5).toFixed(2)})`
+                    : '0 22px 46px -12px rgba(0,0,0,0.9), 0 0 24px -6px rgba(200,155,60,0.32)',
+              }}
+            >
+              <CardCornerOrnaments color={activeTheme.accentHex} size={18} />
+
+              {/* Inner radiant leak emerging as seam opens */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-[15%] left-0 right-0 -translate-y-1/2 h-10 z-[15] blur-md transition-opacity duration-75"
+                style={{
+                  opacity: tearProgress > 0.02 ? Math.min(1, tearProgress * 1.25) : 0,
+                  background:
+                    'linear-gradient(90deg, rgba(246,226,165,0.9) 0%, rgba(255,255,255,0.95) 50%, rgba(56,189,248,0.9) 100%)',
+                }}
+              />
 
               {/* TOP FOIL CAP */}
               <motion.div
-                animate={{
-                  y: -tearProgress * 18,
-                  rotateZ: -tearProgress * 11,
-                  skewX: tearProgress * 6,
-                }}
-                transition={isTearing ? { duration: 0.04 } : { type: 'spring', stiffness: 320, damping: 22 }}
+                animate={
+                  prefersReducedMotion
+                    ? { y: 0, rotateZ: 0 }
+                    : {
+                        y: -tearProgress * 22,
+                        x: tearProgress * 8,
+                        rotateZ: -tearProgress * 12,
+                        skewX: tearProgress * 6,
+                      }
+                }
+                transition={
+                  isTearing || isCharging
+                    ? { duration: 0.04 }
+                    : { type: 'spring', stiffness: 320, damping: 22 }
+                }
                 style={{ transformOrigin: 'right bottom' }}
                 className="absolute top-0 left-0 right-0 h-[15%] rounded-t-[10px] overflow-hidden z-20"
               >
@@ -626,7 +832,7 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
                   draggable={false}
                   className="w-full h-[666%] object-cover object-top pointer-events-none"
                 />
-                <div className="absolute inset-0 bg-gradient-to-b from-black/25 to-black/15 pointer-events-none" />
+                <div className="absolute inset-0 bg-gradient-to-b from-black/25 via-transparent to-[#F6E2A5]/15 pointer-events-none" />
               </motion.div>
 
               {/* LOWER PACK BODY */}
@@ -645,270 +851,464 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
                 </div>
               </div>
 
-              {/* TOP SEAM */}
+              {/* HORIZONTAL HEXTECH TEAR SEAM */}
               <div className="absolute top-[15%] left-0 right-0 -translate-y-1/2 z-30 pointer-events-none">
-                <div className="w-full border-t-2 border-dashed border-[#7DD3FC]/80 shadow-[0_0_10px_rgba(56,189,248,0.65)]" />
+                {/* Ambient gold/cyan shimmer strip across the seal */}
+                <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-[3px] pack-seam-shimmer opacity-60" />
 
+                {/* Perforated zigzag SVG seam */}
+                <svg
+                  viewBox="0 0 280 12"
+                  preserveAspectRatio="none"
+                  aria-hidden="true"
+                  className="relative w-full h-3 block overflow-visible"
+                >
+                  <path
+                    d="M0 6 L10 3 L20 9 L30 3 L40 9 L50 3 L60 9 L70 3 L80 9 L90 3 L100 9 L110 3 L120 9 L130 3 L140 9 L150 3 L160 9 L170 3 L180 9 L190 3 L200 9 L210 3 L220 9 L230 3 L240 9 L250 3 L260 9 L270 3 L280 6"
+                    fill="none"
+                    stroke="#F6E2A5"
+                    strokeOpacity="0.65"
+                    strokeWidth="1.2"
+                  />
+                </svg>
+
+                {/* Active glowing tear fissure following drag / charge progress */}
                 <div
-                  className="absolute top-1/2 left-0 -translate-y-1/2 h-2 rounded-r-full bg-gradient-to-r from-[#38BDF8] via-[#FFF3C4] to-[#7DD3FC]"
+                  className="absolute top-1/2 left-0 -translate-y-1/2 h-[7px] rounded-r-full bg-gradient-to-r from-[#C89B3C] via-[#FFF8DC] to-[#38BDF8]"
                   style={{
                     width: `${Math.round(tearProgress * 100)}%`,
-                    opacity: tearProgress > 0.02 ? 0.95 : 0,
-                    boxShadow: '0 0 18px 4px rgba(125,211,252,0.8)',
+                    opacity: tearProgress > 0.01 ? 1 : 0,
+                    boxShadow:
+                      '0 0 18px 4px rgba(56,189,248,0.85), 0 0 10px 2px rgba(246,226,165,0.9)',
                   }}
                 />
 
+                {/* Seal pull handle */}
                 <motion.div
                   animate={{
-                    left: `${Math.min(92, Math.max(4, tearProgress * 92))}%`,
-                    scale: isTearing ? 1.15 : [1, 1.08, 1],
+                    left: `${Math.min(94, Math.max(6, tearProgress * 92))}%`,
+                    scale: isTearing || isCharging ? 1.18 : prefersReducedMotion ? 1 : [1, 1.07, 1],
                   }}
-                  transition={isTearing ? { duration: 0.05 } : { duration: 1.6, repeat: Infinity }}
-                  className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 flex items-center gap-0.5 rounded-lg bg-[#090E20]/90 border border-[#7DD3FC]/80 px-1.5 py-1 shadow-lg"
+                  transition={
+                    isTearing || isCharging
+                      ? { duration: 0.05 }
+                      : { duration: 1.6, repeat: Infinity, ease: 'easeInOut' }
+                  }
+                  className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 flex items-center gap-0.5 rounded-md bg-gradient-to-b from-[#1A254B] to-[#080D1F] border border-[#F6E2A5]/90 px-1.5 py-1 shadow-[0_4px_14px_rgba(0,0,0,0.85),0_0_12px_rgba(56,189,248,0.45)]"
                 >
                   <Sparkles className="w-3 h-3 text-[#F6E2A5]" />
-                  <ChevronsRight className="w-3.5 h-3.5 text-[#38BDF8]" />
+                  <ChevronsRight className="w-3.5 h-3.5 text-[#7DD3FC]" />
                 </motion.div>
 
                 {sparks.map((sp) => (
                   <motion.span
                     key={sp.id}
                     initial={{ x: 0, y: 0, opacity: 1, scale: 1 }}
-                    animate={{ x: sp.dx, y: sp.dy, opacity: 0, scale: 0.2 }}
+                    animate={{ x: sp.dx, y: sp.dy, opacity: 0, scale: 0.15 }}
                     transition={{ duration: 0.42, ease: 'easeOut' }}
                     style={{ left: `${sp.xPct}%` }}
-                    className="absolute top-0 w-2 h-2 rounded-full bg-[#F6E2A5] shadow-[0_0_8px_#38BDF8]"
+                    className="pointer-events-none absolute top-0 w-2 h-2 rotate-45 bg-[#FFF3C4] shadow-[0_0_10px_#38BDF8]"
                   />
                 ))}
               </div>
             </div>
           </motion.div>
 
-          <button
-            type="button"
-            onClick={completeTear}
-            className="relative z-10 mt-4 text-[11px] text-slate-400 hover:text-[#F6E2A5] underline underline-offset-4 cursor-pointer"
-          >
-            Rasgar com 1 toque
-          </button>
+          {/* Discreet tactile instruction below pack */}
+          <p className="relative z-10 mt-5 text-[11px] font-medium tracking-wider uppercase text-sky-200/80 pack-hint-pulse">
+            Arraste o selo ou toque para abrir
+          </p>
         </motion.div>
       )}
 
       {/* ============================================================
-          STAGE 3 & 4: RIPPING EXPLOSION -> STACK REVEAL
+          STAGE 3 & 4: RIP + RADIAL BURST -> FAN-OUT -> HEXTECH STACK
          ============================================================ */}
       <AnimatePresence mode="wait">
         {phase === 'ripping' && (
           <motion.div
             key="stage-ripping"
-            initial={{ opacity: 0.85 }}
-            animate={{
-              opacity: 1,
-              x: [0, -8, 8, -5, 4, 0],
-              y: [0, 4, -5, 3, 0],
-            }}
-            exit={{ opacity: 0, transition: { duration: 0.14 } }}
-            transition={{ duration: 0.45 }}
-            className="relative w-full max-w-xl min-h-[430px] flex flex-col items-center justify-center overflow-hidden rounded-xl bg-[#070B1A] border border-[#F6E2A5]/70 p-6"
+            initial={{ opacity: 0.9 }}
+            animate={
+              prefersReducedMotion
+                ? { opacity: [0.9, 1, 0.2], scale: [1, 1.03, 0.98] }
+                : {
+                    opacity: 1,
+                    x: [0, -7, 7, -4, 3, 0],
+                    y: [0, 3, -4, 2, 0],
+                  }
+            }
+            exit={{ opacity: 0, transition: { duration: 0.12 } }}
+            transition={{ duration: prefersReducedMotion ? 0.19 : 0.42 }}
+            className="relative w-full max-w-xl min-h-[430px] flex flex-col items-center justify-center overflow-hidden rounded-xl bg-[#060A18] border border-[#F6E2A5]/70 p-6"
           >
+            {/* Radial light flash (pointer-events: none) */}
             <motion.div
-              initial={{ y: -20, rotate: -10, opacity: 1 }}
-              animate={{ y: -210, rotate: -34, opacity: 0 }}
-              transition={{ duration: 0.65, ease: 'easeOut' }}
-              className="w-52 h-12 rounded-t-xl bg-gradient-to-r from-[#C89B3C] via-[#F6E2A5] to-[#38BDF8] border border-[#F6E2A5]"
+              aria-hidden="true"
+              initial={{ scale: prefersReducedMotion ? 0.85 : 0.25, opacity: 0.95 }}
+              animate={{ scale: prefersReducedMotion ? 1.3 : 4.4, opacity: 0 }}
+              transition={{ duration: prefersReducedMotion ? 0.19 : 0.64, ease: 'easeOut' }}
+              className="pointer-events-none absolute w-40 h-40 rounded-full"
+              style={{
+                background:
+                  'radial-gradient(circle, rgba(255,255,255,0.96) 0%, rgba(246,226,165,0.82) 26%, rgba(56,189,248,0.52) 52%, transparent 74%)',
+              }}
             />
 
-            <motion.div
-              initial={{ scale: 0.3, opacity: 1 }}
-              animate={{ scale: 4.2, opacity: 0 }}
-              transition={{ duration: 0.82, ease: 'easeOut' }}
-              className="w-36 h-36 rounded-full bg-radial from-[#FFFFFF] via-[#7DD3FC]/75 to-transparent pointer-events-none"
-            />
-
-            <motion.div
-              initial={{ y: 0, opacity: 1 }}
-              animate={{ y: 240, opacity: 0 }}
-              transition={{ duration: 0.65, ease: 'easeIn' }}
-              className="w-52 h-52 rounded-b-xl border-2 border-[#C89B3C]/70 bg-[#0B0F20] overflow-hidden"
-            >
-              <img
-                src="/assets/booster-pack.webp"
-                alt=""
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover opacity-70"
+            {/* Hextech shockwave ring */}
+            {!prefersReducedMotion && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute w-40 h-40 rounded-full border-2 border-[#F6E2A5]/90 shadow-[0_0_24px_rgba(56,189,248,0.75)] pack-shockwave-ring"
               />
-            </motion.div>
+            )}
 
-            {Array.from({ length: 18 }).map((_, i) => {
-              const angle = (i / 18) * Math.PI * 2;
-              return (
-                <motion.span
-                  key={i}
-                  initial={{ x: 0, y: 0, opacity: 1, scale: 1 }}
-                  animate={{
-                    x: Math.cos(angle) * 190,
-                    y: Math.sin(angle) * 155,
-                    opacity: 0,
-                    scale: 0.15,
-                  }}
-                  transition={{ duration: 0.78, ease: 'easeOut' }}
-                  className="absolute w-2.5 h-2.5 bg-[#F6E2A5] rotate-45 shadow-[0_0_10px_#38BDF8]"
+            {/* Real pack cap tearing upward & slightly diagonally */}
+            <div className="relative w-[220px] sm:w-[250px] aspect-[3/4] pointer-events-none">
+              <motion.div
+                initial={{ y: 0, x: 0, rotate: 0, opacity: 1 }}
+                animate={
+                  prefersReducedMotion
+                    ? { y: -24, opacity: 0 }
+                    : { y: -215, x: 44, rotate: -20, opacity: 0 }
+                }
+                transition={{ duration: prefersReducedMotion ? 0.18 : 0.56, ease: [0.22, 1, 0.36, 1] }}
+                style={{ transformOrigin: 'right bottom' }}
+                className="absolute top-0 left-0 right-0 h-[15%] rounded-t-[10px] overflow-hidden border-2 border-b-0 border-[#F6E2A5]/85 shadow-[0_0_22px_rgba(246,226,165,0.55)] z-20"
+              >
+                <img
+                  src="/assets/booster-pack.webp"
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="w-full h-[666%] object-cover object-top"
                 />
-              );
-            })}
+              </motion.div>
+
+              {/* Horizontal energy slit bursting from the open mouth */}
+              <motion.div
+                aria-hidden="true"
+                initial={{ scaleX: 0.4, scaleY: 0.4, opacity: 1 }}
+                animate={{ scaleX: 2.2, scaleY: prefersReducedMotion ? 1 : 2.6, opacity: 0 }}
+                transition={{ duration: prefersReducedMotion ? 0.18 : 0.46, ease: 'easeOut' }}
+                className="pointer-events-none absolute top-[15%] -inset-x-6 -translate-y-1/2 h-4 rounded-full blur-sm z-30"
+                style={{
+                  background:
+                    'linear-gradient(90deg, transparent 0%, #38BDF8 20%, #FFFFFF 50%, #F6E2A5 80%, transparent 100%)',
+                }}
+              />
+
+              {/* Lower pack body recoiling downward */}
+              <motion.div
+                initial={{ y: 0, scale: 1, opacity: 1 }}
+                animate={
+                  prefersReducedMotion
+                    ? { scale: 0.96, opacity: 0 }
+                    : { y: 120, scale: 0.92, opacity: 0 }
+                }
+                transition={{ duration: prefersReducedMotion ? 0.18 : 0.54, ease: 'easeIn' }}
+                className="absolute top-[15%] left-0 right-0 bottom-0 rounded-b-[10px] overflow-hidden border-2 border-t-0 border-[#C89B3C]/80 bg-[#0B0F20] z-10"
+              >
+                <img
+                  src="/assets/booster-pack.webp"
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  style={{ objectPosition: 'center 18%' }}
+                  className="w-full h-[118%] -translate-y-[15%] object-cover opacity-85"
+                />
+              </motion.div>
+            </div>
+
+            {/* Lightweight DOM/CSS particle burst */}
+            {!prefersReducedMotion && (
+              <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                {RIP_PARTICLES.map((pt) => (
+                  <motion.span
+                    key={pt.id}
+                    initial={{ x: 0, y: -38, opacity: 1, scale: 1, rotate: 0 }}
+                    animate={{
+                      x: pt.tx,
+                      y: -38 + pt.ty,
+                      opacity: 0,
+                      scale: 0.15,
+                      rotate: pt.rot,
+                    }}
+                    transition={{ duration: 0.62, delay: pt.delay, ease: [0.16, 1, 0.3, 1] }}
+                    style={{
+                      width: pt.size,
+                      height: pt.size,
+                      backgroundColor: pt.isGold ? '#F6E2A5' : '#7DD3FC',
+                      boxShadow: pt.isGold ? '0 0 10px #F59E0B' : '0 0 10px #38BDF8',
+                    }}
+                    className={`absolute ${pt.isDiamond ? 'rotate-45 rounded-[1px]' : 'rounded-full'}`}
+                  />
+                ))}
+              </div>
+            )}
           </motion.div>
         )}
 
-        {phase === 'stack' && pulls[stackIdx] && (
-          <motion.div
-            key="stage-stack"
-            initial={{ opacity: 0, scale: 0.96 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            data-testid="stack-reveal-stage"
-            className="relative w-full max-w-xl rounded-xl bg-[#070A18] border border-[#C89B3C]/45 p-4 sm:p-7 flex flex-col items-center space-y-4 overflow-hidden"
-          >
-            <div className="w-full flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-xs font-mono-num text-[#E5C16C]">
-                <Layers className="w-4 h-4 text-sky-300" />
-                <span>
-                  {stackIdx + 1} / {pulls.length}
-                </span>
-              </div>
+        {phase === 'stack' && pulls[stackIdx] && (() => {
+          const activeItem = pulls[stackIdx];
+          const aura = getRarityAuraStyle(activeItem.card.rarity);
+          const isLastCard = stackIdx === pulls.length - 1;
 
-              <button
-                type="button"
-                onClick={() => setPhase('summary')}
-                className="min-h-[36px] rounded-lg bg-[#121936] hover:bg-[#1B254F] border border-[#C89B3C]/45 px-3 text-xs font-semibold text-slate-200 cursor-pointer"
-              >
-                Revelar Todas
-              </button>
-            </div>
-
-            <div className="relative w-[225px] sm:w-[260px] aspect-[3/4.25] flex items-center justify-center">
-              {cardFlipped && (
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.7 }}
-                  animate={{ opacity: 1, scale: 1.18 }}
-                  transition={{ duration: 0.35 }}
-                  className="pointer-events-none absolute -inset-10 rounded-full blur-2xl"
-                  style={{ background: getRarityAuraStyle(pulls[stackIdx].card.rarity).glow }}
-                />
-              )}
-
-              {cardFlipped && getRarityAuraStyle(pulls[stackIdx].card.rarity).particles && (
-                <div className="pointer-events-none absolute inset-0 z-30">
-                  {Array.from({ length: 12 }).map((_, i) => {
-                    const angle = (i / 12) * Math.PI * 2;
-                    return (
-                      <motion.span
-                        key={i}
-                        initial={{ x: 112, y: 145, opacity: 1, scale: 1 }}
-                        animate={{
-                          x: 112 + Math.cos(angle) * 140,
-                          y: 145 + Math.sin(angle) * 160,
-                          opacity: 0,
-                          scale: 0.2,
-                        }}
-                        transition={{ duration: 0.85, ease: 'easeOut' }}
-                        className="absolute w-2.5 h-2.5 bg-[#F6E2A5] rotate-45"
-                      />
-                    );
-                  })}
+          return (
+            <motion.div
+              key="stage-stack"
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: prefersReducedMotion ? 0.15 : 0.24 }}
+              data-testid="stack-reveal-stage"
+              className="relative w-full max-w-xl rounded-xl bg-[#070A18] border border-[#C89B3C]/45 p-4 sm:p-7 flex flex-col items-center space-y-5 overflow-hidden"
+            >
+              {/* Clean top bar: counter + Reveal All only */}
+              <div className="relative z-20 w-full flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs font-mono-num text-[#E5C16C]">
+                  <Layers className="w-4 h-4 text-sky-300" />
+                  <span>
+                    {stackIdx + 1} / {pulls.length}
+                  </span>
                 </div>
-              )}
 
-              {pulls.slice(stackIdx + 1).map((below, relIdx) => {
-                const depth = relIdx + 1;
-                const tiltAngles = [-3.5, 2.8, -2.2];
-                return (
-                  <div
-                    key={`${below.card.id}-under-${depth}`}
-                    style={{
-                      transform: `translate(${depth * 5}px, ${depth * 6}px) rotate(${tiltAngles[relIdx % tiltAngles.length]}deg)`,
-                      zIndex: 10 - depth,
-                    }}
-                    className="absolute inset-0 rounded-xl bg-[#0D132B] border-2 border-[#C89B3C]/55 shadow-xl pointer-events-none"
-                  >
-                    <HextechCornerOrnaments color="#8E6F32" size={14} />
-                  </div>
-                );
-              })}
-
-              <AnimatePresence mode="wait">
-                <motion.div
-                  key={`stack-top-${stackIdx}`}
-                  initial={{ opacity: 0.9, scale: 0.96, x: 0 }}
-                  animate={{ opacity: 1, scale: 1, x: 0 }}
-                  exit={{ opacity: 0, x: 220, rotate: 14 }}
-                  transition={{ duration: 0.28 }}
-                  onPointerDown={handleStackPointerDown}
-                  onPointerUp={handleStackPointerUp}
-                  className="relative z-20 w-full h-full perspective-1000 touch-pan-y cursor-pointer select-none"
-                >
-                  <motion.div
-                    animate={{ rotateY: cardFlipped ? 180 : 0 }}
-                    transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-                    className="relative w-full h-full preserve-3d"
-                  >
-                    <button
-                      type="button"
-                      aria-label={`Revelar carta ${stackIdx + 1} de ${pulls.length}`}
-                      className={`w-full h-full rounded-xl backface-hidden bg-[#0D132B] border-2 border-[#C89B3C]/85 flex flex-col items-center justify-center p-5 shadow-2xl ${
-                        cardFlipped ? 'pointer-events-none' : ''
-                      }`}
-                    >
-                      <HextechCornerOrnaments color="#F6E2A5" size={18} />
-                      <div className="w-16 h-16 rounded-xl border border-[#C89B3C]/65 bg-[#080B19] flex items-center justify-center mb-3">
-                        <Sparkles className="w-8 h-8 text-[#38BDF8]" />
-                      </div>
-                      <span className="font-display text-sm font-bold text-[#F6E2A5]">
-                        PALHEIMMON
-                      </span>
-                      <span className="text-[11px] text-slate-400 mt-1">Toque ou deslize</span>
-                    </button>
-
-                    <div
-                      className="absolute inset-0 backface-hidden"
-                      style={{ transform: 'rotateY(180deg)' }}
-                    >
-                      <HextechCard
-                        card={pulls[stackIdx].card}
-                        stage={pulls[stackIdx].newStage}
-                        copies={pulls[stackIdx].newCopies}
-                      />
-                    </div>
-                  </motion.div>
-                </motion.div>
-              </AnimatePresence>
-            </div>
-
-            <div className="min-h-[42px] flex flex-col items-center justify-center text-center">
-              {cardFlipped ? (
-                <>
-                  <p
-                    className="text-sm font-bold"
-                    style={{ color: RARITY_META[pulls[stackIdx].card.rarity].textHex }}
-                  >
-                    {RARITY_META[pulls[stackIdx].card.rarity].label} · {pulls[stackIdx].card.name}
-                  </p>
-                  <p className="text-xs text-slate-300 mt-0.5">
-                    {getEvolutionIndicatorText(pulls[stackIdx])}
-                  </p>
-                </>
-              ) : (
                 <button
                   type="button"
-                  onClick={advanceStack}
-                  className="min-h-[38px] rounded-lg bg-[#161F3E] hover:bg-[#1E2A52] border border-[#C89B3C]/50 px-4 text-xs font-bold text-[#F6E2A5] cursor-pointer"
+                  onClick={() => setPhase('summary')}
+                  className="min-h-[36px] rounded-lg bg-[#121936] hover:bg-[#1B254F] border border-[#C89B3C]/45 px-3 text-xs font-semibold text-slate-200 cursor-pointer transition-colors"
                 >
-                  Revelar ({stackIdx + 1}/{pulls.length})
+                  Revelar Todas
                 </button>
-              )}
-            </div>
-          </motion.div>
-        )}
+              </div>
+
+              {/* Staggered card stack with rarity aura & 3D flip */}
+              <div className="relative w-[228px] sm:w-[262px] aspect-[3/4.25] flex items-center justify-center my-1">
+                {/* Rarity aura glow behind revealed card */}
+                <AnimatePresence>
+                  {cardFlipped && (
+                    <motion.div
+                      key={`aura-${stackIdx}`}
+                      aria-hidden="true"
+                      initial={{ opacity: 0, scale: 0.7 }}
+                      animate={{ opacity: 1, scale: prefersReducedMotion ? 1.05 : 1.22 }}
+                      exit={{ opacity: 0, scale: 0.9 }}
+                      transition={{ duration: prefersReducedMotion ? 0.18 : 0.38 }}
+                      className="pointer-events-none absolute -inset-12 rounded-full blur-2xl"
+                      style={{ background: aura.glow }}
+                    />
+                  )}
+                </AnimatePresence>
+
+                {/* Rarity shockwave ring + micro-burst of particles behind card */}
+                {cardFlipped && !prefersReducedMotion && aura.particleCount > 0 && (
+                  <div
+                    key={`burst-${stackIdx}`}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 flex items-center justify-center z-0"
+                  >
+                    <motion.div
+                      initial={{ scale: 0.5, opacity: 0.9 }}
+                      animate={{ scale: 1.55, opacity: 0 }}
+                      transition={{ duration: 0.65, ease: 'easeOut' }}
+                      style={{ borderColor: aura.ringColor }}
+                      className="absolute w-44 h-60 rounded-2xl border-2"
+                    />
+                    {aura.doubleRing && (
+                      <motion.div
+                        initial={{ scale: 0.42, opacity: 0.85 }}
+                        animate={{ scale: 1.8, opacity: 0 }}
+                        transition={{ duration: 0.85, delay: 0.08, ease: 'easeOut' }}
+                        style={{ borderColor: aura.ringColor }}
+                        className="absolute w-44 h-60 rounded-2xl border"
+                      />
+                    )}
+                    {Array.from({ length: aura.particleCount }).map((_, i) => {
+                      const angle = (i / aura.particleCount) * Math.PI * 2 + 0.15;
+                      const color = aura.particleColors[i % aura.particleColors.length];
+                      const radiusMod = i % 2 === 0 ? 1 : 0.78;
+                      return (
+                        <motion.span
+                          key={i}
+                          initial={{ x: 0, y: 0, opacity: 1, scale: 1, rotate: 0 }}
+                          animate={{
+                            x: Math.cos(angle) * aura.spreadX * radiusMod,
+                            y: Math.sin(angle) * aura.spreadY * radiusMod,
+                            opacity: 0,
+                            scale: 0.18,
+                            rotate: i % 2 === 0 ? 110 : -95,
+                          }}
+                          transition={{
+                            duration: activeItem.card.rarity === 'mitica' ? 0.95 : 0.76,
+                            delay: (i % 3) * 0.03,
+                            ease: [0.16, 1, 0.3, 1],
+                          }}
+                          style={{
+                            backgroundColor: color,
+                            boxShadow: `0 0 10px ${color}`,
+                          }}
+                          className={`absolute ${
+                            i % 3 === 0 ? 'w-2.5 h-2.5' : 'w-2 h-2'
+                          } rotate-45 rounded-[1px]`}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Underlying stacked cards using the ornate Hextech SVG back */}
+                {pulls.slice(stackIdx + 1).map((below, relIdx) => {
+                  const depth = relIdx + 1;
+                  const tiltAngles = [-4.2, 3.4, -2.5];
+                  const restX = depth * 6;
+                  const restY = depth * 5;
+                  const restRot = tiltAngles[relIdx % tiltAngles.length];
+                  const fanPose = STACK_FAN_POSES[Math.min(STACK_FAN_POSES.length - 1, stackIdx + depth)];
+
+                  return (
+                    <motion.div
+                      key={`${below.card.id}-under-${stackIdx + depth}`}
+                      initial={
+                        fanInActive
+                          ? { opacity: 0, x: fanPose.x, y: fanPose.y, scale: 0.48, rotate: fanPose.rotate }
+                          : false
+                      }
+                      animate={{
+                        opacity: 1,
+                        x: restX,
+                        y: restY,
+                        scale: 1 - depth * 0.015,
+                        rotate: restRot,
+                      }}
+                      transition={
+                        fanInActive
+                          ? {
+                              type: 'spring',
+                              stiffness: 210,
+                              damping: 20,
+                              delay: (3 - Math.min(3, depth)) * 0.055,
+                            }
+                          : { type: 'spring', stiffness: 280, damping: 24 }
+                      }
+                      style={{ zIndex: 10 - depth }}
+                      className="absolute inset-0 pointer-events-none"
+                    >
+                      <HextechCardBack depthMuted />
+                    </motion.div>
+                  );
+                })}
+
+                {/* Active top card with fan-in leap + 3D flip */}
+                <AnimatePresence mode="wait">
+                  <motion.div
+                    key={`stack-top-${stackIdx}`}
+                    initial={
+                      fanInActive
+                        ? {
+                            opacity: 0,
+                            x: STACK_FAN_POSES[0].x,
+                            y: STACK_FAN_POSES[0].y,
+                            scale: 0.46,
+                            rotate: STACK_FAN_POSES[0].rotate,
+                          }
+                        : { opacity: 0.92, scale: 0.96, x: 0, y: 0, rotate: 0 }
+                    }
+                    animate={{ opacity: 1, scale: 1, x: 0, y: 0, rotate: 0 }}
+                    exit={
+                      prefersReducedMotion
+                        ? { opacity: 0, scale: 0.96 }
+                        : { opacity: 0, x: 220, rotate: 14 }
+                    }
+                    transition={
+                      fanInActive
+                        ? { type: 'spring', stiffness: 220, damping: 19, delay: 0.16 }
+                        : { duration: prefersReducedMotion ? 0.16 : 0.26 }
+                    }
+                    onPointerDown={handleStackPointerDown}
+                    onPointerUp={handleStackPointerUp}
+                    className="relative z-20 w-full h-full perspective-1000 touch-pan-y cursor-pointer select-none"
+                  >
+                    <motion.div
+                      animate={
+                        prefersReducedMotion
+                          ? { rotateY: 0 }
+                          : { rotateY: cardFlipped ? 180 : 0 }
+                      }
+                      transition={
+                        prefersReducedMotion
+                          ? { duration: 0.15 }
+                          : { duration: 0.52, ease: [0.16, 1, 0.3, 1] }
+                      }
+                      className="relative w-full h-full preserve-3d"
+                    >
+                      {/* BACK FACE: Ornate SVG Hextech Card Back */}
+                      <button
+                        type="button"
+                        aria-label={`Revelar carta ${stackIdx + 1} de ${pulls.length}`}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            advanceStack();
+                          }
+                        }}
+                        className={`w-full h-full rounded-xl p-0 border-0 bg-transparent cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F6E2A5] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070A18] backface-hidden ${
+                          cardFlipped ? 'pointer-events-none' : ''
+                        } ${prefersReducedMotion && cardFlipped ? 'opacity-0' : 'opacity-100'}`}
+                      >
+                        <HextechCardBack />
+                      </button>
+
+                      {/* FRONT FACE: Real AmigoCard with rarity border glow */}
+                      <div
+                        className={`absolute inset-0 flex items-center justify-center backface-hidden ${
+                          prefersReducedMotion ? 'transition-opacity duration-150' : ''
+                        } ${
+                          prefersReducedMotion && !cardFlipped
+                            ? 'opacity-0 pointer-events-none'
+                            : 'opacity-100'
+                        }`}
+                        style={{
+                          transform: prefersReducedMotion ? undefined : 'rotateY(180deg)',
+                        }}
+                      >
+                        {/* Rarity aura border halo hugged directly to the card */}
+                        {cardFlipped && (
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-x-0 inset-y-2 rounded-xl transition-opacity duration-300"
+                            style={{ boxShadow: aura.borderGlow }}
+                          />
+                        )}
+                        <div className="relative w-full">
+                          <AmigoCard
+                            card={activeItem.card}
+                            stage={inventory?.[activeItem.card.id]?.stage ?? 1}
+                            copies={activeItem.newCopies}
+                            canEvolve={getNextStageInfo(
+                              inventory?.[activeItem.card.id]?.stage ?? 1,
+                              activeItem.newCopies
+                            ).canEvolveNow}
+                          />
+                        </div>
+                      </div>
+                    </motion.div>
+                  </motion.div>
+                </AnimatePresence>
+              </div>
+
+              {/* Clean bottom pulsing hint — card already displays name, rarity, stats and ArrowUp */}
+              <div className="relative z-20 min-h-[28px] flex flex-col items-center justify-center text-center">
+                {cardFlipped ? (
+                  <p className="text-[10px] tracking-wider uppercase text-slate-400/80 pack-hint-pulse">
+                    {isLastCard ? 'Toque ou deslize para ver o resumo' : 'Toque ou deslize para a próxima'}
+                  </p>
+                ) : (
+                  <p className="text-xs font-medium tracking-[0.16em] uppercase text-[#E5C16C]/85 pack-hint-pulse">
+                    Toque ou deslize
+                  </p>
+                )}
+              </div>
+            </motion.div>
+          );
+        })()}
       </AnimatePresence>
 
       {/* ============================================================
@@ -922,15 +1322,6 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
             </h2>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleSharePullsZap}
-                className="min-h-[40px] rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
-              >
-                {shareCopied ? <Check className="w-4 h-4" /> : <Share2 className="w-4 h-4" />}
-                <span>{shareCopied ? 'Copiado!' : 'Zap'}</span>
-              </button>
-
               <button
                 type="button"
                 data-testid="pack-summary-back-btn"
@@ -963,6 +1354,8 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5">
             {pulls.map((item, idx) => {
               const rarity = RARITY_META[item.card.rarity];
+              const currentStage = inventory?.[item.card.id]?.stage ?? 1;
+              const canEvolve = getNextStageInfo(currentStage, item.newCopies).canEvolveNow;
               return (
                 <motion.div
                   key={`${item.card.id}-${idx}`}
@@ -971,10 +1364,11 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
                   transition={{ delay: idx * 0.07, duration: 0.3 }}
                   className="flex flex-col gap-1.5"
                 >
-                  <HextechCard
+                  <AmigoCard
                     card={item.card}
-                    stage={item.newStage}
+                    stage={currentStage}
                     copies={item.newCopies}
+                    canEvolve={canEvolve}
                     compact
                   />
 
@@ -983,7 +1377,7 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
                       {item.isNew ? 'NOVA!' : `Total ${item.newCopies}x`}
                     </p>
                     <p className="text-[11px] text-slate-300 font-mono-num">
-                      {getEvolutionIndicatorText(item)}
+                      {getSummaryCopyText(item, currentStage)}
                     </p>
                   </div>
                 </motion.div>

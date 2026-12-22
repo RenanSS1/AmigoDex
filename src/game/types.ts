@@ -11,6 +11,8 @@ export type Rarity =
 
 export type EvolutionStage = 1 | 2 | 3 | 4;
 
+export type CardKind = 'miniao' | 'acessorio';
+
 export interface Move {
   id: string;
   name: string;
@@ -34,7 +36,9 @@ export interface CardDefinition {
   name: string;
   subtitle: string;
   rarity: Rarity;
+  cardKind?: CardKind;
   isPromo: boolean;
+  pityOnly?: boolean;
   isTier1Base: boolean;
   primaryType: ElementType;
   baseHp: number;

@@ -11,7 +11,7 @@
 ## Personalidade & Arquétipo
 Fala pouco no WhatsApp (prefere o Discord — a galera brinca que ele só lê mensagem 3 semanas depois), mas quando aparece domina o tópico inteiro. No *PalHeimMon* fez aparições cirúrgicas perguntando sobre **matar o *Elder* no *Valheim***, recomendando ***Armored Core 6*** e reagindo ao *Kadabra shiny* do Juka. Reconhecido pelo grupo como quem mais lê e debate política, sempre provoca rindo com "😂😂😂" e carrega a lenda urbana de já ter levado incontáveis bans no chat do LoL.
 
-## Status Base (Estágio 1 — Escala Hearthstone)
+## Status Base (Estágio 1 — Escala da Arena)
 - **Custo (Poder):** 4
 - **Ataque:** 5
 - **Vida:** 3

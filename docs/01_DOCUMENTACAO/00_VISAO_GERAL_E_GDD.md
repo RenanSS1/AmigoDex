@@ -49,7 +49,7 @@ Cartas iguais não ficam paradas — servem para evoluir a mesma carta:
 
 *(Os números exatos podem ser ajustados depois no balanceamento conforme o tamanho final do catálogo.)*
 
-## 5. Regras Oficiais de Batalha e Balanceamento (Estilo Hearthstone)
+## 5. Regras Oficiais de Batalha e Balanceamento (Regras da Arena)
 - **Atributos da Carta (3 números + 1 Passiva):**
   - **Custo / Poder (`cost`, 1 a 6):** cristal azul no topo esquerdo; gasto do Poder do turno para baixar a carta na mesa.
   - **Ataque (`atk`, 1 a 6):** medalhão dourado no canto inferior esquerdo.
@@ -58,9 +58,9 @@ Cartas iguais não ficam paradas — servem para evoluir a mesma carta:
   - *Sem poder de ataque individual por golpe:* os antigos `DEF`, `VEL` e `power` por golpe foram removidos.
 - **Fluxo de Turnos (Mobile Vertical):**
   - **HP do Herói:** `20` para cada lado (partidas rápidas de 2–4 min).
-  - **Sorteio Inicial:** moeda (*cara ou coroa*) define quem joga primeiro. O modal exibe o resultado (ordem, compra inicial e bônus de Cristal Hextech) e permanece aberto até confirmação explícita no botão **Começar**, que fica bloqueado durante o giro inicial (~0,85s) para evitar toque acidental. Quem começa compra **3 cartas**; o 2º compra **4 cartas + 1 Cristal Hextech** (custo `0`, dá `+1 Poder` no turno).
-  - **Rampa de Poder (Mana):** começa em `1/1` no Turno 1 e sobe `+1` por turno (até `10/10`), recarregando totalmente no início de cada turno. Ambos os lados exibem o Poder com o mesmo componente de cristais azuis Hextech (versão compacta de 1 linha no topo para o oponente).
-  - **Interface Mobile da Arena:** tabuleiro leve em CSS/SVG Hextech (gradiente radial escuro, geometria hexagonal/runas em baixa opacidade, eixo divisor central e vinheta nas bordas) e medalhões de ATQ/VIDA nas cartas em campo reposicionados para preservar a leitura do nome.
+  - **Sorteio Inicial:** moeda (*cara ou coroa*) define quem joga primeiro. O modal exibe o resultado (ordem, compra inicial e bônus de Cristal de Poder) e permanece aberto até confirmação explícita no botão **Começar**, que fica bloqueado durante o giro inicial (~0,85s) para evitar toque acidental. Quem começa compra **3 cartas**; o 2º compra **4 cartas + 1 Cristal de Poder** (custo `0`, dá `+1 Poder` no turno).
+  - **Rampa de Poder (Mana):** começa em `1/1` no Turno 1 e sobe `+1` por turno (até `10/10`), recarregando totalmente no início de cada turno. Ambos os lados exibem o Poder com o mesmo componente de cristais azuis de Poder (versão compacta de 1 linha no topo para o oponente).
+  - **Interface Mobile da Arena:** tabuleiro leve em CSS/SVG da Arena (gradiente radial escuro, geometria hexagonal/runas em baixa opacidade, eixo divisor central e vinheta nas bordas) e medalhões de ATQ/VIDA nas cartas em campo reposicionados para preservar a leitura do nome.
   - **Fila de Animações (Game Feel ~60fps):** eventos de passiva/sinergia são processados em fila curta (destaque com aura + badge `ENTRADA`/`SINERGIA`/`ESCUDO`/`PASSIVA`, projétil direcional opcional e impacto com número flutuante), separados da sequência de ataque (antecipação → investida → impacto sincronizado com atualização de HP/Escudo/morte, tremor contido e quebra visual de Escudo).
   - **HUD da Mão e Deck (Mobile):** contador de deck compacto com ícone de pilha (`Layers`) + número ancorado na linha do Poder (fora do trilho da mão, com `title`/`aria-label`); cartas na mão com badges internos (Custo, status, nome e ATQ/VIDA dentro do frame sem vazar sobre vizinhas), overlap reduzido e destaque (`translateY` + `z-index`) no 1º toque/hover preservando o fluxo de 2 toques.
   - **Limite de Mesa:** até **4 cartas por lado** (otimizado para celular vertical).
@@ -88,5 +88,5 @@ Cartas iguais não ficam paradas — servem para evoluir a mesma carta:
 
 ## 7. Roadmap Sugerido
 - **Fase 1 (MVP):** Login Google + Álbum (AmigoDex) + Pacote diário com animação + Evolução por repetidas + Painel `/admin` + Botão copiar pro WhatsApp.
-- **Fase 2 (Batalhas):** Arena estilo Hearthstone (PvE) + Sistema de 4 Tipos e Sinergia de Mesa (2+) + Nível da conta.
+- **Fase 2 (Batalhas):** Arena (regras da Arena, PvE) + Sistema de 4 Tipos e Sinergia de Mesa (2+) + Nível da conta.
 - **Fase 3 (Social):** Chefe/Raid em grupo + X1 entre amigos + Ranking + Trocas de repetidas.

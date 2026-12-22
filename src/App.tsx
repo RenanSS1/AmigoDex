@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { BookOpen, Coins, PackageOpen, Settings, Swords, User, Volume2, VolumeX } from 'lucide-react';
 import { AmigoDexAlbum, type AlbumMode } from './components/AmigoDexAlbum';
 import { BattleArena } from './components/BattleArena';
-import { HextechCornerOrnaments } from './components/HextechCornerOrnaments';
+import { CardCornerOrnaments } from './components/CardCornerOrnaments';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PackOpener } from './components/PackOpener';
 import { ProfileAdminView } from './components/ProfileAdminView';
@@ -177,7 +177,7 @@ export default function App() {
   };
 
   const handleSaveDeck = (
-    payload: { id?: string; name: string; cardIds: string[] },
+    payload: { id?: string; name: string; cardIds: string[]; accessoryCardId?: string | null },
     setAsActive = false
   ): SavedDeck => {
     const res = saveDeck(state, payload, setAsActive);
@@ -259,7 +259,7 @@ export default function App() {
             </h1>
 
             <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-md mx-auto lg:mx-0">
-              Abra pacotes diários Hextech, evolua suas cartas e vença o Desafio do Criador na Arena 3v3.
+              Abra pacotes diários, evolua suas cartas e vença o Desafio do Criador na Arena AmigoDex.
             </p>
 
             <div className="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-3 pt-1">
@@ -285,10 +285,10 @@ export default function App() {
                 }}
               />
               <div className="relative aspect-[3/4] rounded-xl border-2 border-[#C89B3C]/80 overflow-hidden shadow-2xl bg-[#0B0F20]">
-                <HextechCornerOrnaments color="#F6E2A5" size={18} />
+                <CardCornerOrnaments color="#F6E2A5" size={18} />
                 <img
                   src="/assets/booster-pack.webp"
-                  alt="Booster Hextech PalHeimMon"
+                  alt="Pacote Booster AmigoDex PalHeimMon"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
@@ -331,9 +331,9 @@ export default function App() {
     <div className={isFullscreenBattle ? 'h-[100dvh] overflow-hidden flex flex-col' : 'min-h-[100dvh] flex flex-col'}>
       <OfflineIndicator />
 
-      {/* Single Compact Top Header (hidden during active 100dvh Hearthstone match) */}
+      {/* Single Compact Top Header (hidden during active 100dvh Arena match) */}
       {!isFullscreenBattle && (
-        <header className="sticky top-0 z-30 h-12 sm:h-14 shrink-0 bg-[#070913]/92 backdrop-blur-md border-b border-[#C89B3C]/25">
+        <header className="sticky top-0 z-40 h-12 sm:h-14 shrink-0 bg-[#070913] border-b border-[#C89B3C]/25">
         <div className="max-w-6xl mx-auto h-full px-3 sm:px-4 flex items-center justify-between gap-2 md:gap-6">
           {/* Brand Wordmark */}
           <button
@@ -429,6 +429,7 @@ export default function App() {
         {activeTab === 'packs' && (
           <PackOpener
             profile={state.profile}
+            inventory={state.inventory}
             devInfinitePacks={devFlags.devInfinitePacks}
             onOpenPack={handleOpenPack}
             onGoToAlbum={() => setActiveTab('album')}
