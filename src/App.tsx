@@ -10,7 +10,15 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { StarterPickerScreen } from './components/StarterPickerScreen';
 import { soundFx } from './game/audio';
 import { formatCountdownHMS, getMsUntilNextDailyPack } from './game/economy';
+import { isValidRoomCode, normalizeRoomCode } from './game/seededRng';
 import type { BattleMode, CardDefinition } from './game/types';
+import {
+  clearActivePvpRoomCode,
+  clearPendingPvpInviteCode,
+  loadActivePvpRoomCode,
+  loadPendingPvpInviteCode,
+  savePendingPvpInviteCode,
+} from './services/pvp';
 import {
   DEFAULT_DEV_FLAGS,
   applyBattleOutcome,
@@ -45,13 +53,30 @@ import { supabase } from './services/supabase';
 type AppTab = 'packs' | 'album' | 'arena' | 'deck';
 
 export default function App() {
+  const [pendingPvpRoomCode, setPendingPvpRoomCode] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const rawSala = params.get('sala');
+    if (rawSala) {
+      const normalized = normalizeRoomCode(rawSala);
+      if (isValidRoomCode(normalized)) {
+        savePendingPvpInviteCode(normalized);
+        return normalized;
+      }
+    }
+    return loadPendingPvpInviteCode();
+  });
+
   const [gamePhase, setGamePhase] = useState<'title' | 'playing'>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       if (
         params.get('autostart') === '1' ||
         params.has('code') ||
-        window.location.hash.includes('access_token=')
+        params.has('sala') ||
+        window.location.hash.includes('access_token=') ||
+        Boolean(loadPendingPvpInviteCode()) ||
+        Boolean(loadActivePvpRoomCode())
       ) {
         return 'playing';
       }
@@ -189,6 +214,9 @@ export default function App() {
         }
         hydratedEmailRef.current = null;
         clearLocalState();
+        clearActivePvpRoomCode();
+        clearPendingPvpInviteCode();
+        setPendingPvpRoomCode(null);
         const fresh = createStarterState();
         setSyncError(null);
         setSupabaseEmail(undefined);
@@ -222,6 +250,31 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [gamePhase]);
+
+  useEffect(() => {
+    if (gamePhase !== 'playing' || !state.profile.hasChosenStarter) return;
+    if (pendingPvpRoomCode) {
+      setActiveTab('arena');
+      return;
+    }
+    if (supabaseEmail && loadActivePvpRoomCode()) {
+      setActiveTab('arena');
+    }
+  }, [gamePhase, pendingPvpRoomCode, state.profile.hasChosenStarter, supabaseEmail]);
+
+  const handleClearPvpInvite = () => {
+    setPendingPvpRoomCode(null);
+    clearPendingPvpInviteCode();
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('sala')) {
+        url.searchParams.delete('sala');
+        const nextSearch = url.searchParams.toString();
+        const cleanUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}${url.hash}`;
+        window.history.replaceState({}, '', cleanUrl);
+      }
+    }
+  };
 
   const handleStartGame = () => {
     if (document.activeElement instanceof HTMLElement) {
@@ -619,6 +672,10 @@ export default function App() {
             savedDecks={state.savedDecks}
             activeDeckId={state.activeDeckId}
             clearedPveIds={state.profile.clearedPveIds}
+            profile={state.profile}
+            isSupabaseSignedIn={Boolean(supabaseEmail)}
+            initialPvpRoomCode={pendingPvpRoomCode}
+            onClearPvpRoomInvite={handleClearPvpInvite}
             onSelectActiveDeck={handleSelectActiveDeck}
             onEditActiveDeck={(deckId) => handleOpenMyDecks(deckId || undefined)}
             onGoToPacks={() => setActiveTab('packs')}

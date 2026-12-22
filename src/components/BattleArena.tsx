@@ -1,13 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
+import type { RealtimeChannel } from '@supabase/supabase-js';
 import {
   AlertTriangle,
   ArrowLeft,
   Award,
   CheckCircle2,
+  Clock,
   Coins,
   Heart,
   Layers,
+  Loader2,
+  LogIn,
   PackageOpen,
   Pencil,
   Shield,
@@ -17,6 +21,7 @@ import {
   Sword,
   Swords,
   Trophy,
+  Users,
   X,
   Zap,
 } from 'lucide-react';
@@ -68,8 +73,29 @@ import type {
   ElementType,
   EvolutionStage,
   OpponentPreset,
+  PlayerProfile,
   UserCardState,
 } from '../game/types';
+import {
+  PVP_MAX_CONSECUTIVE_TIMEOUTS,
+  PVP_TURN_DURATION_SECONDS,
+  buildPvpDeckSnapshot,
+  clearActivePvpRoomCode,
+  fetchPvpActions,
+  fetchPvpRoom,
+  finishPvpRoom,
+  loadActivePvpRoomCode,
+  reconstructPvpMatchState,
+  saveActivePvpRoomCode,
+  sendPvpAction,
+  subscribeToPvpRoom,
+  unsubscribeFromPvpRoom,
+  type PvpActionPayload,
+  type PvpActionRow,
+  type PvpRoomRow,
+} from '../services/pvp';
+import { isSupabaseConfigured, signInWithGoogle } from '../services/supabase';
+import { PvpLobbyModal } from './PvpLobbyModal';
 import { CardArtwork } from './CardArtwork';
 import { ElementCrest, ElementIcon } from './ElementBadge';
 import { EvolutionLevelPips } from './AmigoCard';
@@ -145,6 +171,10 @@ interface BattleArenaProps {
   savedDecks: SavedDeck[];
   activeDeckId: string;
   clearedPveIds: string[];
+  profile?: Pick<PlayerProfile, 'id' | 'displayName'>;
+  isSupabaseSignedIn?: boolean;
+  initialPvpRoomCode?: string | null;
+  onClearPvpRoomInvite?: () => void;
   onSelectActiveDeck: (deckId: string) => void;
   onEditActiveDeck: (deckId: string) => void;
   onGoToPacks: () => void;
@@ -971,6 +1001,10 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   savedDecks,
   activeDeckId,
   clearedPveIds,
+  profile,
+  isSupabaseSignedIn = false,
+  initialPvpRoomCode = null,
+  onClearPvpRoomInvite,
   onSelectActiveDeck,
   onEditActiveDeck,
   onGoToPacks,
@@ -978,6 +1012,13 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   onFinishBattle,
 }) => {
   const [selectedPreset, setSelectedPreset] = useState<OpponentPreset | null>(null);
+  const [pvpRoom, setPvpRoom] = useState<PvpRoomRow | null>(null);
+  const [pvpLobbyOpen, setPvpLobbyOpen] = useState(false);
+  const [pvpTurnSecondsLeft, setPvpTurnSecondsLeft] = useState(PVP_TURN_DURATION_SECONDS);
+  const [pvpStatusNotice, setPvpStatusNotice] = useState<string | null>(null);
+  const [pvpConcedeConfirmOpen, setPvpConcedeConfirmOpen] = useState(false);
+  const [pvpReconnecting, setPvpReconnecting] = useState(false);
+  const [pvpReconnectRoom, setPvpReconnectRoom] = useState<PvpRoomRow | null>(null);
   const [match, setMatch] = useState<ArenaMatchState | null>(null);
   const [selectedHandUid, setSelectedHandUid] = useState<string | null>(null);
   const [hoveredHandUid, setHoveredHandUid] = useState<string | null>(null);
@@ -1006,6 +1047,8 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     isFirstClear: boolean;
     isTrainingReplay: boolean;
     unlockedCreatorSerial?: number;
+    isPvp?: boolean;
+    opponentName?: string;
   } | null>(null);
   const [endingPhase, setEndingPhase] = useState<'idle' | 'cause' | 'modal'>('idle');
 
@@ -1022,6 +1065,35 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   const activeRunIdRef = useRef(0);
   const isAnimatingRef = useRef(false);
   const lastEventIdRef = useRef(0);
+  const matchRef = useRef<ArenaMatchState | null>(null);
+  const pvpRoomRef = useRef<PvpRoomRow | null>(null);
+  const pvpActionsRef = useRef<PvpActionRow[]>([]);
+  const pvpChannelRef = useRef<RealtimeChannel | null>(null);
+  const pvpSendingRef = useRef(false);
+  const pvpSyncingRef = useRef(false);
+  const pvpActionQueueRef = useRef<PvpActionRow[]>([]);
+  const pvpConsecutiveTimeoutsRef = useRef(0);
+  const pvpTurnTimeoutKeyRef = useRef<string | null>(null);
+  const pvpNoticeTimerRef = useRef<number | null>(null);
+  const pvpReconnectAttemptedRef = useRef(false);
+  const myUserIdRef = useRef<string>('');
+  const catalogRef = useRef(catalog);
+
+  useEffect(() => {
+    matchRef.current = match;
+  }, [match]);
+
+  useEffect(() => {
+    pvpRoomRef.current = pvpRoom;
+  }, [pvpRoom]);
+
+  useEffect(() => {
+    myUserIdRef.current = profile?.id ?? '';
+  }, [profile?.id]);
+
+  useEffect(() => {
+    catalogRef.current = catalog;
+  }, [catalog]);
 
   const setAnimatingLock = (locked: boolean) => {
     isAnimatingRef.current = locked;
@@ -1361,7 +1433,8 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     currentMatch: ArenaMatchState,
     attackerUid: string,
     target: AttackTarget,
-    side: 'player' | 'enemy'
+    side: 'player' | 'enemy',
+    precomputedNextMatch?: ArenaMatchState
   ) => {
     if (isAnimatingRef.current) return;
     const runId = ++activeRunIdRef.current;
@@ -1397,7 +1470,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
       scheduleAnim(() => {
         if (activeRunIdRef.current !== runId) return;
         // 3. Impact: commit engine state right on contact (zero HP/shield/death desync!)
-        const nextMatch = executeAttack(currentMatch, attackerUid, target);
+        const nextMatch = precomputedNextMatch ?? executeAttack(currentMatch, attackerUid, target);
         const newEvents = nextMatch.recentEvents.filter((ev) => ev.id > lastEventIdRef.current);
         if (nextMatch.recentEvents.length > 0) {
           lastEventIdRef.current = Math.max(
@@ -1483,12 +1556,16 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     }, 105);
   };
 
-  const applyPlayHandCardWithAnim = (currentMatch: ArenaMatchState, handUid: string) => {
+  const applyPlayHandCardWithAnim = (
+    currentMatch: ArenaMatchState,
+    handUid: string,
+    precomputedNextMatch?: ArenaMatchState
+  ) => {
     if (isAnimatingRef.current) return;
     const playedHandCard = currentMatch[currentMatch.activeSide].hand.find(
       (c) => c.uid === handUid
     );
-    const nextMatch = playHandCard(currentMatch, handUid);
+    const nextMatch = precomputedNextMatch ?? playHandCard(currentMatch, handUid);
     if (nextMatch === currentMatch) return;
 
     const newEvents = nextMatch.recentEvents.filter((ev) => ev.id > lastEventIdRef.current);
@@ -1611,9 +1688,12 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     }, PASSIVE_ANIM_TIMINGS.MOUNT_SETTLE_MS);
   };
 
-  const applyEndTurnWithAnim = (currentMatch: ArenaMatchState) => {
+  const applyEndTurnWithAnim = (
+    currentMatch: ArenaMatchState,
+    precomputedNextMatch?: ArenaMatchState
+  ) => {
     if (isAnimatingRef.current) return;
-    const nextMatch = endTurn(currentMatch);
+    const nextMatch = precomputedNextMatch ?? endTurn(currentMatch);
     const newEvents = nextMatch.recentEvents.filter((ev) => ev.id > lastEventIdRef.current);
     if (nextMatch.recentEvents.length > 0) {
       lastEventIdRef.current = Math.max(
@@ -1673,17 +1753,26 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   };
 
   useEffect(() => {
-    onBattleActiveChange?.(Boolean(selectedPreset && match));
+    onBattleActiveChange?.(Boolean((selectedPreset || pvpRoom) && match));
     return () => {
       onBattleActiveChange?.(false);
     };
-  }, [match, onBattleActiveChange, selectedPreset]);
+  }, [match, onBattleActiveChange, pvpRoom, selectedPreset]);
 
   useEffect(() => () => {
     activeRunIdRef.current += 1;
     clearCoinTimers();
     clearEndBattleTimer();
     clearAnimTimers();
+    if (pvpNoticeTimerRef.current !== null) {
+      window.clearTimeout(pvpNoticeTimerRef.current);
+      pvpNoticeTimerRef.current = null;
+    }
+    const ch = pvpChannelRef.current;
+    pvpChannelRef.current = null;
+    if (ch) {
+      void unsubscribeFromPvpRoom(ch);
+    }
   }, []);
 
   const activeDeck = useMemo(
@@ -1728,9 +1817,453 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     return { card, stage: inventory[validAccessoryId]?.stage ?? 1 };
   }, [activeDeck?.accessoryCardId, catalog, inventory]);
 
+  const pvpDeckSnapshot = useMemo(
+    () =>
+      buildPvpDeckSnapshot(
+        activeDeck ?? { cardIds: [], accessoryCardId: null },
+        inventory,
+        catalog
+      ),
+    [activeDeck, catalog, inventory]
+  );
+
+  const showPvpNotice = (message: string, durationMs = 4200) => {
+    setPvpStatusNotice(message);
+    if (pvpNoticeTimerRef.current !== null) {
+      window.clearTimeout(pvpNoticeTimerRef.current);
+    }
+    pvpNoticeTimerRef.current = window.setTimeout(() => {
+      setPvpStatusNotice(null);
+      pvpNoticeTimerRef.current = null;
+    }, durationMs);
+  };
+
+  const cleanupPvpChannel = async () => {
+    const ch = pvpChannelRef.current;
+    pvpChannelRef.current = null;
+    if (ch) {
+      try {
+        await unsubscribeFromPvpRoom(ch);
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  };
+
+  const mergeSortedActions = (
+    existing: readonly PvpActionRow[],
+    incoming: readonly PvpActionRow[]
+  ): PvpActionRow[] => {
+    const bySeq = new Map<number, PvpActionRow>();
+    for (const row of existing) bySeq.set(row.seq, row);
+    for (const row of incoming) bySeq.set(row.seq, row);
+    return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+  };
+
+  const getMaxKnownSeq = (): number => {
+    let maxSeq = 0;
+    for (const row of pvpActionsRef.current) {
+      if (row.seq > maxSeq) maxSeq = row.seq;
+    }
+    for (const row of pvpActionQueueRef.current) {
+      if (row.seq > maxSeq) maxSeq = row.seq;
+    }
+    return maxSeq;
+  };
+
+  const getPvpOpponentInfo = (room: PvpRoomRow) => {
+    const isHost = myUserIdRef.current === room.host_id;
+    return {
+      isHost,
+      opponentId: (isHost ? room.guest_id : room.host_id) ?? 'pvp_opponent',
+      opponentName: (isHost ? room.guest_name : room.host_name) ?? 'Oponente',
+    };
+  };
+
+  const syncPvpFromServer = async (code: string) => {
+    if (pvpSyncingRef.current) return;
+    pvpSyncingRef.current = true;
+    try {
+      const [latestRoom, latestActions] = await Promise.all([
+        fetchPvpRoom(code),
+        fetchPvpActions(code),
+      ]);
+      if (!latestRoom || pvpRoomRef.current?.code !== code) return;
+
+      pvpRoomRef.current = latestRoom;
+      setPvpRoom(latestRoom);
+
+      const merged = mergeSortedActions(pvpActionsRef.current, latestActions);
+      pvpActionsRef.current = merged;
+      pvpActionQueueRef.current = [];
+
+      const rebuilt = reconstructPvpMatchState(
+        latestRoom,
+        merged,
+        myUserIdRef.current,
+        catalogRef.current
+      );
+      if (rebuilt) {
+        if (rebuilt.recentEvents.length > 0) {
+          lastEventIdRef.current = Math.max(
+            lastEventIdRef.current,
+            rebuilt.recentEvents[rebuilt.recentEvents.length - 1].id
+          );
+        }
+        setMatch(rebuilt);
+      }
+
+      if (pvpStatusNotice?.includes('reconectando')) {
+        setPvpStatusNotice(null);
+      }
+    } catch {
+      // Mantém estado atual até próxima tentativa
+    } finally {
+      pvpSyncingRef.current = false;
+    }
+  };
+
+  const attachPvpChannel = (code: string) => {
+    const ch = subscribeToPvpRoom(code, {
+      onRoomUpdate: (updatedRoom) => {
+        if (pvpRoomRef.current?.code !== code) return;
+        pvpRoomRef.current = updatedRoom;
+        setPvpRoom(updatedRoom);
+        if (
+          (updatedRoom.status === 'finished' || updatedRoom.status === 'abandoned') &&
+          !matchRef.current?.winner
+        ) {
+          void syncPvpFromServer(code);
+        }
+      },
+      onAction: (actionRow) => {
+        if (pvpRoomRef.current?.code !== code) return;
+        if (
+          pvpActionsRef.current.some((a) => a.seq === actionRow.seq) ||
+          pvpActionQueueRef.current.some((a) => a.seq === actionRow.seq)
+        ) {
+          return;
+        }
+        const maxKnown = getMaxKnownSeq();
+        if (actionRow.seq > maxKnown + 1) {
+          void syncPvpFromServer(code);
+          return;
+        }
+        pvpActionQueueRef.current = mergeSortedActions(pvpActionQueueRef.current, [actionRow]);
+        drainPvpActionQueue();
+      },
+      onDisconnect: () => {
+        if (pvpRoomRef.current?.code !== code || matchRef.current?.winner) return;
+        showPvpNotice('Conexão instável — reconectando...', 6000);
+        void syncPvpFromServer(code);
+      },
+    });
+    pvpChannelRef.current = ch;
+    return ch;
+  };
+
+  const applyPvpActionAnimated = (
+    currentMatch: ArenaMatchState,
+    actionRow: PvpActionRow,
+    nextMatch: ArenaMatchState
+  ) => {
+    const action = actionRow.action;
+    if (action.type === 'play_card') {
+      applyPlayHandCardWithAnim(currentMatch, action.handUid, nextMatch);
+    } else if (action.type === 'attack') {
+      runAttackSequence(
+        currentMatch,
+        action.attackerUid,
+        action.target,
+        currentMatch.activeSide,
+        nextMatch
+      );
+    } else if (action.type === 'end_turn') {
+      applyEndTurnWithAnim(currentMatch, nextMatch);
+    } else if (action.type === 'concede') {
+      setMatch(nextMatch);
+    }
+  };
+
+  const drainPvpActionQueue = () => {
+    const room = pvpRoomRef.current;
+    const currentMatch = matchRef.current;
+    if (
+      !room ||
+      !currentMatch ||
+      currentMatch.winner ||
+      isAnimatingRef.current ||
+      coinTossPhase !== 'done' ||
+      pvpActionQueueRef.current.length === 0
+    ) {
+      return;
+    }
+
+    const [nextRow, ...rest] = pvpActionQueueRef.current;
+    pvpActionQueueRef.current = rest;
+
+    if (pvpActionsRef.current.some((a) => a.seq === nextRow.seq)) {
+      drainPvpActionQueue();
+      return;
+    }
+
+    const updatedActions = mergeSortedActions(pvpActionsRef.current, [nextRow]);
+    pvpActionsRef.current = updatedActions;
+
+    const rebuilt = reconstructPvpMatchState(
+      room,
+      updatedActions,
+      myUserIdRef.current,
+      catalogRef.current
+    );
+    if (!rebuilt) return;
+
+    applyPvpActionAnimated(currentMatch, nextRow, rebuilt);
+  };
+
+  const dispatchLocalPvpAction = async (
+    payload: PvpActionPayload,
+    options?: { isAutoTimeout?: boolean }
+  ) => {
+    const room = pvpRoomRef.current;
+    const channel = pvpChannelRef.current;
+    const currentMatch = matchRef.current;
+    if (!room || !channel || !currentMatch || pvpSendingRef.current) return;
+    if (payload.type !== 'concede' && (isAnimatingRef.current || currentMatch.activeSide !== 'player')) {
+      return;
+    }
+
+    if (!options?.isAutoTimeout) {
+      pvpConsecutiveTimeoutsRef.current = 0;
+    }
+
+    const nextSeq = getMaxKnownSeq() + 1;
+    pvpSendingRef.current = true;
+    try {
+      const savedRow = await sendPvpAction(room.code, nextSeq, payload, channel);
+      const updatedActions = mergeSortedActions(pvpActionsRef.current, [savedRow]);
+      pvpActionsRef.current = updatedActions;
+
+      const rebuilt = reconstructPvpMatchState(
+        room,
+        updatedActions,
+        myUserIdRef.current,
+        catalogRef.current
+      );
+      if (rebuilt) {
+        applyPvpActionAnimated(currentMatch, savedRow, rebuilt);
+      }
+    } catch (err) {
+      showPvpNotice(
+        err instanceof Error
+          ? `Falha ao enviar ação: ${err.message}`
+          : 'Falha ao enviar ação. Ressincronizando...'
+      );
+      await syncPvpFromServer(room.code);
+    } finally {
+      pvpSendingRef.current = false;
+    }
+  };
+
+  const startPvpMatch = async (room: PvpRoomRow, providedActions?: PvpActionRow[]) => {
+    const userId = profile?.id ?? '';
+    if (!userId) return;
+
+    clearCoinTimers();
+    clearEndBattleTimer();
+    resetAnimVisuals();
+    await cleanupPvpChannel();
+
+    setPvpReconnecting(true);
+    try {
+      const actions = providedActions ?? (await fetchPvpActions(room.code));
+      const initialState = reconstructPvpMatchState(room, actions, userId, catalog);
+      if (!initialState) {
+        showPvpNotice('Não foi possível reconstruir a partida PvP.');
+        clearActivePvpRoomCode();
+        return;
+      }
+
+      const sorted = mergeSortedActions([], actions);
+      pvpActionsRef.current = sorted;
+      pvpActionQueueRef.current = [];
+      pvpConsecutiveTimeoutsRef.current = 0;
+      pvpTurnTimeoutKeyRef.current = null;
+      pvpSendingRef.current = false;
+      outcomeSubmittedRef.current = false;
+      endingSequenceStartedRef.current = false;
+      lastEventIdRef.current =
+        initialState.recentEvents.length > 0
+          ? initialState.recentEvents[initialState.recentEvents.length - 1].id
+          : 0;
+
+      saveActivePvpRoomCode(room.code);
+      setDeckValidationError(null);
+      setEndingPhase('idle');
+      setOutcome(null);
+      setSelectedPreset(null);
+      setSelectedHandUid(null);
+      setSelectedAttackerUid(null);
+      setPreviewCard(null);
+      setActiveSynergyTooltip(null);
+      setPvpConcedeConfirmOpen(false);
+      setPvpLobbyOpen(false);
+      setPvpReconnectRoom(null);
+      setPvpTurnSecondsLeft(PVP_TURN_DURATION_SECONDS);
+      pvpRoomRef.current = room;
+      setPvpRoom(room);
+      setMatch(initialState);
+
+      attachPvpChannel(room.code);
+
+      if (sorted.length === 0) {
+        setCoinTossPhase('flipping');
+        soundFx.playCardFlip();
+        const t1 = window.setTimeout(() => {
+          setCoinTossPhase('result');
+          soundFx.playCardFlip();
+        }, 850);
+        const t2 = window.setTimeout(() => {
+          setCoinTossPhase('done');
+        }, 2650);
+        coinTimersRef.current = [t1, t2];
+      } else {
+        setCoinTossPhase('done');
+        showPvpNotice('Reconectado à partida PvP!', 2500);
+      }
+    } catch (err) {
+      showPvpNotice(err instanceof Error ? err.message : 'Erro ao conectar à sala PvP.');
+    } finally {
+      setPvpReconnecting(false);
+    }
+  };
+
+  // Abre automaticamente o modal PvP quando usuário chega por link ?sala=CODIGO
+  useEffect(() => {
+    if (initialPvpRoomCode && !pvpRoom && !selectedPreset) {
+      setPvpLobbyOpen(true);
+    }
+  }, [initialPvpRoomCode, pvpRoom, selectedPreset]);
+
+  // Auto-reconexão segura ao recarregar/reabrir o PWA durante uma partida PvP ativa
+  useEffect(() => {
+    if (pvpReconnectAttemptedRef.current) return;
+    if (!isSupabaseSignedIn || !profile?.id || pvpRoom || selectedPreset) return;
+
+    const savedCode = loadActivePvpRoomCode();
+    if (!savedCode) return;
+
+    pvpReconnectAttemptedRef.current = true;
+    let active = true;
+    setPvpReconnecting(true);
+
+    void fetchPvpRoom(savedCode)
+      .then((room) => {
+        if (!active) return;
+        if (
+          room &&
+          room.status === 'playing' &&
+          (room.host_id === profile.id || room.guest_id === profile.id)
+        ) {
+          setPvpReconnectRoom(room);
+          void startPvpMatch(room);
+        } else {
+          clearActivePvpRoomCode();
+        }
+      })
+      .catch(() => {
+        if (active) {
+          showPvpNotice('Não foi possível reconectar automaticamente à sala anterior.');
+        }
+      })
+      .finally(() => {
+        if (active) setPvpReconnecting(false);
+      });
+
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isSupabaseSignedIn, profile?.id, pvpRoom, selectedPreset]);
+
+  // Drena fila de ações remotas assim que animações / coin toss concluem
+  useEffect(() => {
+    if (!pvpRoom || !match || isAnimating || coinTossPhase !== 'done') return;
+    drainPvpActionQueue();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [coinTossPhase, isAnimating, match, pvpRoom]);
+
+  // Sincroniza ao voltar de background (PWA minimizado) ou recuperar conexão
+  useEffect(() => {
+    if (!pvpRoom || match?.winner) return;
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') {
+        void syncPvpFromServer(pvpRoom.code);
+      }
+    };
+    const handleOnline = () => {
+      void syncPvpFromServer(pvpRoom.code);
+      if (!pvpChannelRef.current) {
+        attachPvpChannel(pvpRoom.code);
+      }
+    };
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('online', handleOnline);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [match?.winner, pvpRoom?.code]);
+
+  // Reset e contagem do timer de 60s por turno no modo PvP
+  useEffect(() => {
+    if (!pvpRoom || !match || match.winner || coinTossPhase !== 'done') return;
+    setPvpTurnSecondsLeft(PVP_TURN_DURATION_SECONDS);
+    const interval = window.setInterval(() => {
+      setPvpTurnSecondsLeft((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [coinTossPhase, match?.activeSide, match?.turnNumber, match?.winner, pvpRoom?.code]);
+
+  // Timeout automático no MEU turno: 1º timeout passa turno, 2º seguido encerra por W.O.
+  useEffect(() => {
+    if (
+      !pvpRoom ||
+      !match ||
+      match.winner ||
+      coinTossPhase !== 'done' ||
+      match.activeSide !== 'player' ||
+      pvpTurnSecondsLeft > 0 ||
+      isAnimating
+    ) {
+      return;
+    }
+
+    const turnKey = `${pvpRoom.code}:${match.turnNumber}:${match.activeSide}`;
+    if (pvpTurnTimeoutKeyRef.current === turnKey) return;
+    pvpTurnTimeoutKeyRef.current = turnKey;
+
+    pvpConsecutiveTimeoutsRef.current += 1;
+    if (pvpConsecutiveTimeoutsRef.current >= PVP_MAX_CONSECUTIVE_TIMEOUTS) {
+      const { opponentId } = getPvpOpponentInfo(pvpRoom);
+      showPvpNotice('2 timeouts seguidos — derrota por W.O.');
+      void dispatchLocalPvpAction({ type: 'concede' }, { isAutoTimeout: true });
+      void finishPvpRoom(pvpRoom.code, opponentId, 'abandoned').catch(() => {
+        // Ignora erro caso já finalizada
+      });
+    } else {
+      showPvpNotice(
+        `Tempo esgotado! Turno passado automaticamente (${pvpConsecutiveTimeoutsRef.current}/${PVP_MAX_CONSECUTIVE_TIMEOUTS}).`
+      );
+      void dispatchLocalPvpAction({ type: 'end_turn' }, { isAutoTimeout: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [coinTossPhase, isAnimating, match, pvpRoom, pvpTurnSecondsLeft]);
+
   // Trigger 2-phase win/loss choreography when match.winner appears (after pending impact animations finish)
   useEffect(() => {
-    if (!match?.winner || !selectedPreset || isAnimating) return;
+    if (!match?.winner || (!selectedPreset && !pvpRoom) || isAnimating) return;
 
     const won = match.winner === 'player';
     const reason = getEffectiveEndReason(match);
@@ -1738,25 +2271,64 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     if (!outcomeSubmittedRef.current) {
       outcomeSubmittedRef.current = true;
       if (won) soundFx.playVictory();
-      onFinishBattle({
-        mode: selectedPreset.mode,
-        opponentId: selectedPreset.id,
-        won,
-        turns: match.turnNumber,
-        rewardCoins: selectedPreset.rewardCoins,
-        rewardXp: selectedPreset.rewardXp,
-      }).then((res) => {
-        setOutcome({
-          won,
-          reason,
-          turns: match.turnNumber,
-          rewardCoins: res.gainedCoins,
-          rewardXp: res.gainedXp,
-          isFirstClear: res.isFirstClear,
-          isTrainingReplay: res.isTrainingReplay,
-          unlockedCreatorSerial: res.unlockedCreatorSerial,
+
+      if (pvpRoom) {
+        const { opponentId, opponentName } = getPvpOpponentInfo(pvpRoom);
+        const winnerId = won ? profile?.id ?? null : opponentId === 'pvp_opponent' ? null : opponentId;
+        const roomStatus =
+          pvpConsecutiveTimeoutsRef.current >= PVP_MAX_CONSECUTIVE_TIMEOUTS
+            ? 'abandoned'
+            : 'finished';
+
+        clearActivePvpRoomCode();
+        onClearPvpRoomInvite?.();
+        void finishPvpRoom(pvpRoom.code, winnerId, roomStatus).catch(() => {
+          // Idempotente caso o outro jogador já tenha encerrado a sala
         });
-      });
+
+        onFinishBattle({
+          mode: 'pvp',
+          opponentId,
+          won,
+          turns: match.turnNumber,
+          rewardCoins: 0,
+          rewardXp: 0,
+        }).then(() => {
+          setOutcome({
+            won,
+            reason,
+            turns: match.turnNumber,
+            rewardCoins: 0,
+            rewardXp: 0,
+            isFirstClear: false,
+            isTrainingReplay: false,
+            isPvp: true,
+            opponentName,
+          });
+        });
+      } else if (selectedPreset) {
+        onFinishBattle({
+          mode: selectedPreset.mode,
+          opponentId: selectedPreset.id,
+          won,
+          turns: match.turnNumber,
+          rewardCoins: selectedPreset.rewardCoins,
+          rewardXp: selectedPreset.rewardXp,
+        }).then((res) => {
+          setOutcome({
+            won,
+            reason,
+            turns: match.turnNumber,
+            rewardCoins: res.gainedCoins,
+            rewardXp: res.gainedXp,
+            isFirstClear: res.isFirstClear,
+            isTrainingReplay: res.isTrainingReplay,
+            unlockedCreatorSerial: res.unlockedCreatorSerial,
+            isPvp: false,
+            opponentName: selectedPreset.name,
+          });
+        });
+      }
     }
 
     if (!endingSequenceStartedRef.current) {
@@ -1774,7 +2346,8 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         setEndingPhase('modal');
       }, END_BATTLE_CAUSE_DURATION_MS);
     }
-  }, [isAnimating, match, onFinishBattle, selectedPreset]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAnimating, match, onFinishBattle, pvpRoom, selectedPreset]);
 
   // Clear pending end-of-battle timer on unmount or when match resets
   useEffect(() => {
@@ -1788,9 +2361,11 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     };
   }, [match?.winner]);
 
-  // Step-by-step PvE AI loop (waits for coin toss and active animations)
+  // Step-by-step PvE AI loop (waits for coin toss and active animations; disabled completely in PvP)
   useEffect(() => {
     if (
+      pvpRoom ||
+      !selectedPreset ||
       !match ||
       match.winner ||
       match.activeSide !== 'enemy' ||
@@ -1814,7 +2389,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
 
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [coinTossPhase, isAnimating, match]);
+  }, [coinTossPhase, isAnimating, match, pvpRoom, selectedPreset]);
 
   const startBattle = (preset: OpponentPreset) => {
     if (!isDeckReady) {
@@ -1865,21 +2440,50 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   };
 
   const exitBattle = () => {
+    const wasPvp = Boolean(pvpRoomRef.current);
     clearCoinTimers();
     clearEndBattleTimer();
     resetAnimVisuals();
+    void cleanupPvpChannel();
+    if (wasPvp) {
+      clearActivePvpRoomCode();
+      onClearPvpRoomInvite?.();
+    }
+    pvpRoomRef.current = null;
+    pvpActionsRef.current = [];
+    pvpActionQueueRef.current = [];
+    pvpConsecutiveTimeoutsRef.current = 0;
+    pvpTurnTimeoutKeyRef.current = null;
+    pvpSendingRef.current = false;
     lastEventIdRef.current = 0;
     outcomeSubmittedRef.current = false;
     endingSequenceStartedRef.current = false;
     setEndingPhase('idle');
     setCoinTossPhase('done');
     setSelectedPreset(null);
+    setPvpRoom(null);
+    setPvpConcedeConfirmOpen(false);
+    setPvpStatusNotice(null);
     setMatch(null);
     setOutcome(null);
     setSelectedHandUid(null);
     setSelectedAttackerUid(null);
     setPreviewCard(null);
     setActiveSynergyTooltip(null);
+  };
+
+  const handleConfirmPvpConcede = () => {
+    setPvpConcedeConfirmOpen(false);
+    const room = pvpRoomRef.current;
+    if (!room) {
+      exitBattle();
+      return;
+    }
+    const { opponentId } = getPvpOpponentInfo(room);
+    void dispatchLocalPvpAction({ type: 'concede' });
+    void finishPvpRoom(room.code, opponentId === 'pvp_opponent' ? null : opponentId, 'finished').catch(() => {
+      // Idempotente
+    });
   };
 
   const clearLongPress = () => {
@@ -1897,7 +2501,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   };
 
   // === LOBBY SCREEN ===
-  if (!selectedPreset || !match) {
+  if ((!selectedPreset && !pvpRoom) || !match) {
     return (
       <section aria-label="Arena de Batalha" className="w-full max-w-6xl mx-auto space-y-4">
         <div className="flex items-center justify-between gap-3">
@@ -1907,6 +2511,84 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           <span className="font-mono-num text-xs text-slate-400">
             PvE {clearedPveIds.length}/{OPPONENT_PRESETS.length} · 20 HP
           </span>
+        </div>
+
+        {/* Destaque Multiplayer PvP por Código de Sala */}
+        <div
+          data-testid="arena-pvp-card"
+          className="rounded-xl bg-gradient-to-r from-[#131C3A] via-[#172145] to-[#0E1730] border-2 border-sky-400/55 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-[0_12px_28px_rgba(14,165,233,0.12)]"
+        >
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="rounded-full bg-sky-500/20 border border-sky-400/60 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-sky-200">
+                Multiplayer Online
+              </span>
+              <span className="text-[11px] font-semibold text-slate-300">
+                0 moedas · 0 XP (Duelo Amistoso)
+              </span>
+            </div>
+            <h2 className="font-display text-lg font-bold text-[#F6E2A5] flex items-center gap-2">
+              <Users className="w-5 h-5 text-sky-300 shrink-0" />
+              <span>Duelo PvP (Código de Sala)</span>
+            </h2>
+            <p className="text-xs text-slate-300 leading-relaxed max-w-xl">
+              Crie uma sala e mande o código ou link pelo WhatsApp para enfrentar um amigo em tempo real — sem moedas, sem farm, só resenha.
+            </p>
+            {!isSupabaseConfigured ? (
+              <p className="text-[11px] text-amber-300 font-semibold">
+                Supabase não configurado neste ambiente (Modo Local ativo).
+              </p>
+            ) : !isSupabaseSignedIn ? (
+              <p className="text-[11px] text-amber-300 font-semibold">
+                Faça login com Google para criar ou entrar em salas PvP.
+              </p>
+            ) : !isDeckReady ? (
+              <p className="text-[11px] text-amber-300 font-semibold">
+                Deck ativo incompleto ({activeDeckIds.length}/{MAX_DECK_SIZE}). Complete 8 cartas para duelar.
+              </p>
+            ) : null}
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+            {pvpReconnectRoom && (
+              <button
+                type="button"
+                data-testid="arena-pvp-reconnect-btn"
+                disabled={pvpReconnecting}
+                onClick={() => void startPvpMatch(pvpReconnectRoom)}
+                className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+              >
+                {pvpReconnecting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Swords className="w-4 h-4" />}
+                <span>Reconectar {pvpReconnectRoom.code}</span>
+              </button>
+            )}
+
+            {isSupabaseConfigured && !isSupabaseSignedIn ? (
+              <button
+                type="button"
+                data-testid="arena-pvp-login-btn"
+                onClick={() => void signInWithGoogle()}
+                className="min-h-[44px] px-5 rounded-xl bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>Entrar com Google</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="arena-pvp-open-lobby-btn"
+                disabled={pvpReconnecting}
+                onClick={() => {
+                  soundFx.playClick();
+                  setPvpLobbyOpen(true);
+                }}
+                className="min-h-[44px] px-5 rounded-xl bg-sky-400 hover:bg-sky-300 text-[#070913] font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
+              >
+                <Swords className="w-4 h-4" />
+                <span>{initialPvpRoomCode ? `Entrar na Sala ${initialPvpRoomCode}` : 'Jogar PvP'}</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Contextual Day-1 Onboarding Guidance */}
@@ -2135,11 +2817,37 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
             );
           })}
         </div>
+
+        <PvpLobbyModal
+          isOpen={pvpLobbyOpen}
+          onClose={() => {
+            setPvpLobbyOpen(false);
+            if (initialPvpRoomCode) {
+              onClearPvpRoomInvite?.();
+            }
+          }}
+          isAuthenticated={isSupabaseSignedIn}
+          isSupabaseAvailable={isSupabaseConfigured}
+          isDeckReady={isDeckReady}
+          activeDeckName={activeDeck?.name ?? 'Deck Atual'}
+          activeDeckCount={activeDeckIds.length}
+          deckSnapshot={pvpDeckSnapshot}
+          playerName={profile?.displayName ?? 'Desafiante'}
+          initialJoinCode={initialPvpRoomCode}
+          onEditDeck={() => onEditActiveDeck(activeDeck?.id ?? '')}
+          onMatchReady={(room) => {
+            void startPvpMatch(room);
+          }}
+        />
       </section>
     );
   }
 
   // === ACTIVE 100dvh VERTICAL ARENA BATTLEFIELD ===
+  const isPvpMatch = Boolean(pvpRoom);
+  const opponentDisplayName = pvpRoom
+    ? getPvpOpponentInfo(pvpRoom).opponentName
+    : selectedPreset?.name ?? 'Oponente';
   const isCoinTossing = coinTossPhase !== 'done';
   const endReason: ArenaEndReason | null = match.winner ? getEffectiveEndReason(match) : null;
   const loserSide: 'player' | 'enemy' | null = match.winner
@@ -2172,9 +2880,13 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   const tryPlayHandCard = (handCard: HandCard) => {
     if (!isPlayerTurn || isAnimatingRef.current) return;
     if (!canPlayHandCard(match.player, handCard)) return;
-    applyPlayHandCardWithAnim(match, handCard.uid);
     setSelectedHandUid(null);
     setSelectedAttackerUid(null);
+    if (pvpRoom) {
+      void dispatchLocalPvpAction({ type: 'play_card', handUid: handCard.uid });
+      return;
+    }
+    applyPlayHandCardWithAnim(match, handCard.uid);
   };
 
   const handleBoardDropTap = () => {
@@ -2195,6 +2907,14 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
 
   const handleExecutePlayerAttack = (target: AttackTarget) => {
     if (!isPlayerTurn || isAnimatingRef.current || !selectedAttacker) return;
+    if (pvpRoom) {
+      void dispatchLocalPvpAction({
+        type: 'attack',
+        attackerUid: selectedAttacker.uid,
+        target,
+      });
+      return;
+    }
     runAttackSequence(match, selectedAttacker.uid, target, 'player');
   };
 
@@ -2202,6 +2922,10 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     if (!isPlayerTurn || isAnimatingRef.current) return;
     setSelectedHandUid(null);
     setSelectedAttackerUid(null);
+    if (pvpRoom) {
+      void dispatchLocalPvpAction({ type: 'end_turn' });
+      return;
+    }
     applyEndTurnWithAnim(match);
   };
 
@@ -2310,8 +3034,14 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
 
           <button
             type="button"
-            aria-label="Recuar da batalha"
-            onClick={exitBattle}
+            aria-label={isPvpMatch && !match.winner ? 'Desistir da partida PvP' : 'Recuar da batalha'}
+            onClick={() => {
+              if (isPvpMatch && !match.winner) {
+                setPvpConcedeConfirmOpen(true);
+              } else {
+                exitBattle();
+              }
+            }}
             className="arena-clip-chamfer-sm arena-plate-frame-subtle w-[30px] h-[30px] shrink-0 cursor-pointer transition-transform active:scale-95 group"
           >
             <span className="arena-clip-chamfer-sm w-full h-full bg-[#142044] group-hover:bg-[#1E2E5E] text-[#F6E2A5] flex items-center justify-center transition-colors">
@@ -2321,7 +3051,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
 
           <div className="min-w-0 flex-1 pr-1 flex flex-col justify-center">
             <p className="font-display text-[11.5px] leading-[13px] font-bold text-[#F6E2A5] truncate drop-shadow-[0_1px_1px_rgba(0,0,0,0.85)]">
-              {selectedPreset.name}
+              {opponentDisplayName}
             </p>
             <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
               {/* Enemy Hand Card-Back Icons */}
@@ -2720,8 +3450,27 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
             }`}
           />
           <span className="text-[10.5px] font-bold tracking-wider uppercase text-[#F6E2A5] whitespace-nowrap">
-            {match.activeSide === 'player' ? 'SEU TURNO' : 'TURNO INIMIGO'}
+            {match.activeSide === 'player'
+              ? 'SEU TURNO'
+              : isPvpMatch
+              ? 'TURNO DO OPONENTE'
+              : 'TURNO INIMIGO'}
           </span>
+          {isPvpMatch && (
+            <span
+              data-testid="pvp-turn-timer"
+              className={`font-mono-num text-[10px] font-extrabold leading-none flex items-center gap-0.5 px-1.5 py-0.5 rounded border ${
+                pvpTurnSecondsLeft <= 10
+                  ? 'text-rose-200 border-rose-400/80 bg-rose-950/80 animate-pulse'
+                  : pvpTurnSecondsLeft <= 15
+                  ? 'text-amber-200 border-amber-400/70 bg-amber-950/70'
+                  : 'text-sky-200 border-sky-400/50 bg-[#0A142C]/80'
+              }`}
+            >
+              <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+              {pvpTurnSecondsLeft}s
+            </span>
+          )}
           <span className="font-mono-num text-[9.5px] text-slate-400 leading-none">
             T{match.turnNumber}
           </span>
@@ -3621,6 +4370,59 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         />
       )}
 
+      {/* Aviso de status PvP (reconexão / timeout) */}
+      <AnimatePresence>
+        {pvpStatusNotice && (
+          <motion.div
+            key="pvp-status-notice"
+            data-testid="pvp-status-notice"
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            className="pointer-events-none fixed top-14 left-1/2 -translate-x-1/2 z-40 max-w-[90vw] rounded-full bg-[#0C142B]/95 border border-sky-400/65 px-3.5 py-1.5 text-[11px] font-bold text-sky-100 shadow-lg backdrop-blur-xs whitespace-nowrap"
+          >
+            {pvpStatusNotice}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Confirmação de desistência PvP */}
+      {pvpConcedeConfirmOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar desistência PvP"
+          data-testid="pvp-concede-dialog"
+          className="fixed inset-0 z-50 bg-[#040712]/80 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-xs rounded-2xl bg-[#0C1226] border border-rose-500/65 p-5 space-y-4 text-center shadow-2xl">
+            <h3 className="font-display text-lg font-bold text-[#F6E2A5]">
+              Desistir da partida?
+            </h3>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Seu oponente vencerá o duelo imediatamente. Partidas PvP concedem 0 moedas e 0 XP.
+            </p>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setPvpConcedeConfirmOpen(false)}
+                className="min-h-[42px] rounded-xl bg-[#161E3D] hover:bg-[#222E5A] text-slate-100 text-xs font-bold border border-slate-600/80 cursor-pointer"
+              >
+                Continuar
+              </button>
+              <button
+                type="button"
+                data-testid="pvp-confirm-concede-btn"
+                onClick={handleConfirmPvpConcede}
+                className="min-h-[42px] rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+              >
+                Desistir
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Tempo 2 — Modal Final (Vitória / Derrota) */}
       {endingPhase === 'modal' && outcome && (
         <div
@@ -3668,7 +4470,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                 {getEndReasonSubtitle(outcome.reason, outcome.won)}
               </p>
               <p className="text-[11px] text-slate-400 font-mono-num">
-                {selectedPreset.name} · {outcome.turns} turnos
+                {outcome.opponentName ?? opponentDisplayName} · {outcome.turns} turnos
               </p>
             </div>
 
@@ -3692,39 +4494,61 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-2.5 font-mono-num">
-              <div className="rounded-lg bg-[#070B18] border border-slate-700/80 p-2">
-                <p className="text-[10px] text-slate-400">Moedas</p>
-                <p className="text-sm font-bold text-[#E5C16C]">+{outcome.rewardCoins}</p>
+            {outcome.isPvp ? (
+              <div
+                data-testid="pvp-friendly-reward-label"
+                className="rounded-lg bg-[#070B18] border border-sky-400/45 p-3 text-xs font-bold text-sky-200"
+              >
+                0 moedas · 0 XP (Duelo Amistoso)
               </div>
-              <div className="rounded-lg bg-[#070B18] border border-slate-700/80 p-2">
-                <p className="text-[10px] text-slate-400">XP</p>
-                <p className="text-sm font-bold text-sky-300">+{outcome.rewardXp}</p>
+            ) : (
+              <div className="grid grid-cols-2 gap-2.5 font-mono-num">
+                <div className="rounded-lg bg-[#070B18] border border-slate-700/80 p-2">
+                  <p className="text-[10px] text-slate-400">Moedas</p>
+                  <p className="text-sm font-bold text-[#E5C16C]">+{outcome.rewardCoins}</p>
+                </div>
+                <div className="rounded-lg bg-[#070B18] border border-slate-700/80 p-2">
+                  <p className="text-[10px] text-slate-400">XP</p>
+                  <p className="text-sm font-bold text-sky-300">+{outcome.rewardXp}</p>
+                </div>
               </div>
-            </div>
+            )}
 
-            <div className="grid grid-cols-2 gap-2.5 pt-1">
-              <button
-                type="button"
-                data-testid="end-battle-replay-btn"
-                onClick={() => startBattle(selectedPreset)}
-                className={`min-h-[44px] rounded-lg font-bold text-xs px-3 cursor-pointer transition-colors ${
-                  outcome.won
-                    ? 'bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913]'
-                    : 'bg-rose-600 hover:bg-rose-500 text-white'
-                }`}
-              >
-                Jogar novamente
-              </button>
-              <button
-                type="button"
-                data-testid="end-battle-ok-btn"
-                onClick={exitBattle}
-                className="min-h-[44px] rounded-lg bg-[#161E3D] hover:bg-[#222E5A] text-slate-100 font-semibold text-xs px-3 border border-slate-600/80 cursor-pointer transition-colors"
-              >
-                OK
-              </button>
-            </div>
+            {outcome.isPvp ? (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  data-testid="end-battle-ok-btn"
+                  onClick={exitBattle}
+                  className="w-full min-h-[44px] rounded-lg bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913] font-bold text-sm px-3 cursor-pointer transition-colors"
+                >
+                  Voltar à Arena
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  data-testid="end-battle-replay-btn"
+                  onClick={() => selectedPreset && startBattle(selectedPreset)}
+                  className={`min-h-[44px] rounded-lg font-bold text-xs px-3 cursor-pointer transition-colors ${
+                    outcome.won
+                      ? 'bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913]'
+                      : 'bg-rose-600 hover:bg-rose-500 text-white'
+                  }`}
+                >
+                  Jogar novamente
+                </button>
+                <button
+                  type="button"
+                  data-testid="end-battle-ok-btn"
+                  onClick={exitBattle}
+                  className="min-h-[44px] rounded-lg bg-[#161E3D] hover:bg-[#222E5A] text-slate-100 font-semibold text-xs px-3 border border-slate-600/80 cursor-pointer transition-colors"
+                >
+                  OK
+                </button>
+              </div>
+            )}
           </ArenaChamferPlate>
         </div>
       )}

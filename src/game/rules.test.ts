@@ -88,6 +88,23 @@ import {
   getEffectivePassiveTimings,
 } from './passiveAnimation';
 import { sanitizeDeckIds } from '../services/repository';
+import {
+  ROOM_CODE_ALPHABET,
+  createSeededRng,
+  generateMatchSeed,
+  generateRoomCode,
+  isValidRoomCode,
+  normalizeRoomCode,
+} from './seededRng';
+import {
+  buildPvpDeckSnapshot,
+  buildPvpShareUrl,
+  buildPvpWhatsAppUrl,
+  reconstructPvpMatchState,
+  type PvpActionPayload,
+  type PvpActionRow,
+  type PvpRoomRow,
+} from '../services/pvp';
 import type { CardDefinition, PlayerProfile } from './types';
 
 function makeTestProfile(overrides: Partial<PlayerProfile> = {}): PlayerProfile {
@@ -3191,4 +3208,244 @@ test('buildHydratedStateFromRemote returns empty inventory and decks for fresh r
   assert.equal(hydrated.activeDeckId, '');
   assert.deepEqual(hydrated.activeDeckIds, []);
   assert.equal(hydrated.profile.hasChosenStarter, false);
+});
+
+test('createSeededRng produces identical deterministic sequences across clients and stays in [0, 1)', () => {
+  const seeds = [1, 42, 1337, 2147483647];
+
+  for (const seed of seeds) {
+    const rngA = createSeededRng(seed);
+    const rngB = createSeededRng(seed);
+    const seqA = Array.from({ length: 100 }, () => rngA());
+    const seqB = Array.from({ length: 100 }, () => rngB());
+
+    assert.deepEqual(seqA, seqB, `Seed ${seed} must produce identical sequences`);
+    for (const val of seqA) {
+      assert.ok(val >= 0 && val < 1, `PRNG value ${val} must be in [0, 1)`);
+    }
+  }
+
+  const rng1 = createSeededRng(100);
+  const rng2 = createSeededRng(101);
+  assert.notDeepEqual(
+    Array.from({ length: 10 }, () => rng1()),
+    Array.from({ length: 10 }, () => rng2())
+  );
+});
+
+test('generateRoomCode generates 6 valid unambiguous uppercase chars and generateMatchSeed fits Postgres int32', () => {
+  const ambiguous = new Set(['0', 'O', '1', 'I']);
+
+  for (let i = 0; i < 200; i += 1) {
+    const code = generateRoomCode();
+    assert.equal(code.length, 6);
+    assert.equal(code, code.toUpperCase());
+    assert.equal(isValidRoomCode(code), true, `Generated code ${code} must be valid`);
+    for (const ch of code) {
+      assert.equal(ambiguous.has(ch), false, `Code ${code} must not contain ambiguous char ${ch}`);
+      assert.equal(ROOM_CODE_ALPHABET.includes(ch), true, `Char ${ch} must be in ROOM_CODE_ALPHABET`);
+    }
+
+    const seed = generateMatchSeed();
+    assert.equal(Number.isInteger(seed), true);
+    assert.ok(seed >= 1 && seed <= 2147483647, `Seed ${seed} must fit positive Postgres integer`);
+  }
+
+  assert.equal(normalizeRoomCode(' ab-c2 34 '), 'ABC234');
+  assert.equal(isValidRoomCode('ABC01O'), false);
+  assert.equal(isValidRoomCode('ABCDE'), false);
+  assert.equal(isValidRoomCode('ABCDEFG'), false);
+  assert.equal(isValidRoomCode('ABC234'), true);
+});
+
+test('reconstructPvpMatchState produces exact mirrored states for host and guest across RNG cards, combat, dedup/sort, and concede', () => {
+  const hostId = 'host-uuid-001';
+  const guestId = 'guest-uuid-002';
+
+  const baseRoom: PvpRoomRow = {
+    code: 'PAL42X',
+    host_id: hostId,
+    host_name: 'Host',
+    guest_id: guestId,
+    guest_name: 'Guest',
+    host_deck: {
+      cardIds: [
+        'renan_sousa_t1',
+        'renan_sousa_t1',
+        'jonathan_t1',
+        'jonathan_t1',
+        'davisao_t1',
+        'juka_t1',
+        'matheux_t1',
+        'pinto_t1',
+      ],
+      accessoryCardId: AMIZADE_CARD_ID,
+      stages: { renan_sousa_t1: 2, pinto_t1: 3 },
+    },
+    guest_deck: {
+      cardIds: [
+        'renan_sousa_t1',
+        'jonathan_t1',
+        'jonathan_t1',
+        'davisao_t1',
+        'maga_t1',
+        'juka_t1',
+        'matheux_t1',
+        'thomas_t1',
+      ],
+      accessoryCardId: AMIZADE_CARD_ID,
+      stages: { thomas_t1: 2, maga_t1: 4 },
+    },
+    seed: 987654321,
+    status: 'playing',
+    winner_id: null,
+    created_at: '2026-12-22T15:00:00.000Z',
+    updated_at: '2026-12-22T15:01:00.000Z',
+  };
+
+  // Waiting room & non-participant safely return null
+  assert.equal(
+    reconstructPvpMatchState({ ...baseRoom, guest_id: null, guest_deck: null }, [], hostId, INITIAL_CARDS),
+    null
+  );
+  assert.equal(reconstructPvpMatchState(baseRoom, [], 'stranger-uuid', INITIAL_CARDS), null);
+
+  // Build a realistic multi-turn action log dynamically driven by the active side
+  const actions: PvpActionRow[] = [];
+  let seq = 1;
+
+  const pushAction = (actorId: string, action: PvpActionPayload) => {
+    actions.push({
+      id: seq,
+      room_code: baseRoom.code,
+      seq,
+      actor_id: actorId,
+      action,
+      created_at: '2026-12-22T15:02:00.000Z',
+    });
+    seq += 1;
+  };
+
+  // Simulate up to 6 turns playing affordable cards and attacking valid targets
+  for (let step = 0; step < 6; step += 1) {
+    let hostSnapshot = reconstructPvpMatchState(baseRoom, actions, hostId, INITIAL_CARDS)!;
+    if (hostSnapshot.winner) break;
+
+    const actorSide = hostSnapshot.activeSide;
+    const actorId = actorSide === 'player' ? hostId : guestId;
+
+    // Play up to 2 playable cards this turn
+    for (let p = 0; p < 2; p += 1) {
+      hostSnapshot = reconstructPvpMatchState(baseRoom, actions, hostId, INITIAL_CARDS)!;
+      if (hostSnapshot.winner || hostSnapshot.activeSide !== actorSide) break;
+      const sideState = hostSnapshot[actorSide];
+      const playable = sideState.hand.find((c) => {
+        if (sideState.mana < c.cost) return false;
+        if (c.isCoin) return true;
+        if (c.cardKind === 'acessorio') return sideState.board.length >= 1;
+        return sideState.board.length < 4;
+      });
+      if (!playable) break;
+      pushAction(actorId, { type: 'play_card', handUid: playable.uid });
+    }
+
+    // Attack with any ready minion
+    hostSnapshot = reconstructPvpMatchState(baseRoom, actions, hostId, INITIAL_CARDS)!;
+    const sideAfterPlay = hostSnapshot[actorSide];
+    for (const minion of sideAfterPlay.board) {
+      const current = reconstructPvpMatchState(baseRoom, actions, hostId, INITIAL_CARDS)!;
+      if (current.winner || current.activeSide !== actorSide) break;
+      const valid = getValidAttackTargets(current, minion.uid);
+      if (valid.minionUids.length > 0) {
+        pushAction(actorId, {
+          type: 'attack',
+          attackerUid: minion.uid,
+          target: { type: 'minion', uid: valid.minionUids[0] },
+        });
+      } else if (valid.canHitHero) {
+        pushAction(actorId, {
+          type: 'attack',
+          attackerUid: minion.uid,
+          target: { type: 'hero' },
+        });
+      }
+    }
+
+    pushAction(actorId, { type: 'end_turn' });
+  }
+
+  // Test duplicate & out-of-order seq resilience before final comparison
+  const shuffledWithDupes = [...actions, actions[0]].reverse();
+
+  const hostView = reconstructPvpMatchState(baseRoom, actions, hostId, INITIAL_CARDS)!;
+  const guestView = reconstructPvpMatchState(baseRoom, shuffledWithDupes, guestId, INITIAL_CARDS)!;
+
+  assert.equal(hostView.turnNumber, guestView.turnNumber);
+  assert.equal(hostView.firstSide === 'player', guestView.firstSide === 'enemy');
+  assert.equal(hostView.activeSide === 'player', guestView.activeSide === 'enemy');
+  assert.equal(hostView.winner, guestView.winner ? (guestView.winner === 'player' ? 'enemy' : 'player') : null);
+  assert.equal(hostView.endReason ?? null, guestView.endReason ?? null);
+  assert.deepEqual(hostView.player, guestView.enemy);
+  assert.deepEqual(hostView.enemy, guestView.player);
+
+  // Check mirrored recentEvents side and hero/mana targetUid
+  assert.equal(hostView.recentEvents.length, guestView.recentEvents.length);
+  hostView.recentEvents.forEach((hEv, idx) => {
+    const gEv = guestView.recentEvents[idx];
+    assert.equal(hEv.side === 'player', gEv.side === 'enemy');
+    if (hEv.targetUid === 'player_hero') assert.equal(gEv.targetUid, 'enemy_hero');
+    else if (hEv.targetUid === 'enemy_hero') assert.equal(gEv.targetUid, 'player_hero');
+    else if (hEv.targetUid === 'player_mana') assert.equal(gEv.targetUid, 'enemy_mana');
+    else if (hEv.targetUid === 'enemy_mana') assert.equal(gEv.targetUid, 'player_mana');
+    else assert.equal(hEv.targetUid, gEv.targetUid);
+  });
+
+  // Off-turn concede works for either participant and mirrors winner/endReason accurately
+  pushAction(guestId, { type: 'concede' });
+  const hostAfterConcede = reconstructPvpMatchState(baseRoom, actions, hostId, INITIAL_CARDS)!;
+  const guestAfterConcede = reconstructPvpMatchState(baseRoom, actions, guestId, INITIAL_CARDS)!;
+  assert.equal(hostAfterConcede.winner, 'player');
+  assert.equal(guestAfterConcede.winner, 'enemy');
+  assert.equal(hostAfterConcede.endReason, 'concede');
+  assert.equal(guestAfterConcede.endReason, 'concede');
+});
+
+test('PvP deck snapshot, share link, and WhatsApp URL helpers work accurately', () => {
+  const nowIso = '2026-12-22T15:00:00.000Z';
+  const inv = {
+    pinto_t1: { cardId: 'pinto_t1', copies: 3, stage: 2 as const, unlockedAt: nowIso },
+    juka_t1: { cardId: 'juka_t1', copies: 7, stage: 3 as const, unlockedAt: nowIso },
+    [AMIZADE_CARD_ID]: { cardId: AMIZADE_CARD_ID, copies: 1, stage: 1 as const, unlockedAt: nowIso },
+  };
+
+  const snapshot = buildPvpDeckSnapshot(
+    { cardIds: ['pinto_t1', 'juka_t1'], accessoryCardId: AMIZADE_CARD_ID },
+    inv,
+    INITIAL_CARDS
+  );
+  assert.deepEqual(snapshot.cardIds, ['pinto_t1', 'juka_t1']);
+  assert.equal(snapshot.accessoryCardId, AMIZADE_CARD_ID);
+  assert.equal(snapshot.stages.pinto_t1, 2);
+  assert.equal(snapshot.stages.juka_t1, 3);
+  assert.equal(snapshot.stages[AMIZADE_CARD_ID], 1);
+
+  // Unowned accessory is sanitized to null
+  const sanitizedSnapshot = buildPvpDeckSnapshot(
+    { cardIds: ['pinto_t1'], accessoryCardId: AMIZADE_CARD_ID },
+    { pinto_t1: inv.pinto_t1 },
+    INITIAL_CARDS
+  );
+  assert.equal(sanitizedSnapshot.accessoryCardId, null);
+  assert.equal(sanitizedSnapshot.stages[AMIZADE_CARD_ID], undefined);
+
+  // Share & WhatsApp URLs normalize room code and trailing slashes
+  assert.equal(
+    buildPvpShareUrl('https://amigodex.app///', ' a7k-9p2 '),
+    'https://amigodex.app/?sala=A7K9P2'
+  );
+  const waUrl = buildPvpWhatsAppUrl('https://amigodex.app', 'a7k9p2');
+  assert.ok(waUrl.startsWith('https://wa.me/?text='));
+  const decoded = decodeURIComponent(waUrl.slice('https://wa.me/?text='.length));
+  assert.ok(decoded.includes('A7K9P2'));
+  assert.ok(decoded.includes('https://amigodex.app/?sala=A7K9P2'));
 });

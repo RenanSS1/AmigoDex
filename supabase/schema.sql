@@ -161,6 +161,65 @@ create table if not exists public.battles (
   created_at timestamptz not null default now()
 );
 
+-- 7b. Salas PvP por Código Compartilhável (Item 4A — Supabase Realtime + Postgres)
+create table if not exists public.pvp_rooms (
+  code text primary key,
+  host_id uuid not null references public.profiles(id) on delete cascade,
+  host_name text not null,
+  guest_id uuid references public.profiles(id) on delete set null,
+  guest_name text,
+  host_deck jsonb not null,
+  guest_deck jsonb,
+  seed integer not null,
+  status text not null default 'waiting' check (status in ('waiting','playing','finished','abandoned')),
+  winner_id uuid references public.profiles(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_pvp_rooms_status on public.pvp_rooms (status);
+
+create or replace function public.touch_pvp_rooms_updated_at()
+returns trigger language plpgsql as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_touch_pvp_rooms_updated_at on public.pvp_rooms;
+create trigger trg_touch_pvp_rooms_updated_at
+  before update on public.pvp_rooms
+  for each row execute procedure public.touch_pvp_rooms_updated_at();
+
+create table if not exists public.pvp_room_actions (
+  id bigserial primary key,
+  room_code text not null references public.pvp_rooms(code) on delete cascade,
+  seq integer not null,
+  actor_id uuid not null references public.profiles(id) on delete cascade,
+  action jsonb not null,
+  created_at timestamptz not null default now(),
+  unique (room_code, seq)
+);
+
+create index if not exists idx_pvp_room_actions_room_seq on public.pvp_room_actions (room_code, seq);
+
+-- Publicação Realtime idempotente para Postgres Changes em pvp_rooms
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = 'pvp_rooms'
+    ) then
+      alter publication supabase_realtime add table public.pvp_rooms;
+    end if;
+  end if;
+end;
+$$;
+
 -- 8. Seed da Temporada 1
 insert into public.seasons (id, name, is_active)
 values ('t1-palheimmon', 'PalHeimMon — Os Arautos da Discórdia Quântica', true)
@@ -321,6 +380,8 @@ alter table public.user_cards enable row level security;
 alter table public.decks enable row level security;
 alter table public.pack_openings enable row level security;
 alter table public.battles enable row level security;
+alter table public.pvp_rooms enable row level security;
+alter table public.pvp_room_actions enable row level security;
 
 -- profiles
 drop policy if exists "Perfis visíveis para autenticados" on public.profiles;
@@ -391,3 +452,75 @@ create policy "Ver próprias batalhas" on public.battles
 drop policy if exists "Inserir próprias batalhas" on public.battles;
 create policy "Inserir próprias batalhas" on public.battles
   for insert with check (auth.uid() = player_id);
+
+-- pvp_rooms
+drop policy if exists "Salas PvP visíveis para autenticados" on public.pvp_rooms;
+create policy "Salas PvP visíveis para autenticados" on public.pvp_rooms
+  for select using (auth.role() = 'authenticated');
+
+drop policy if exists "Criar própria sala PvP" on public.pvp_rooms;
+create policy "Criar própria sala PvP" on public.pvp_rooms
+  for insert with check (auth.uid() = host_id);
+
+drop policy if exists "Atualizar sala PvP permitida" on public.pvp_rooms;
+create policy "Atualizar sala PvP permitida" on public.pvp_rooms
+  for update using (
+    auth.uid() = host_id
+    or auth.uid() = guest_id
+    or (status = 'waiting' and guest_id is null)
+  )
+  with check (
+    auth.uid() = host_id
+    or auth.uid() = guest_id
+  );
+
+-- pvp_room_actions
+drop policy if exists "Ver ações da sala PvP" on public.pvp_room_actions;
+create policy "Ver ações da sala PvP" on public.pvp_room_actions
+  for select using (
+    exists (
+      select 1
+      from public.pvp_rooms r
+      where r.code = room_code
+        and (r.host_id = auth.uid() or r.guest_id = auth.uid())
+    )
+  );
+
+drop policy if exists "Inserir ações da sala PvP" on public.pvp_room_actions;
+create policy "Inserir ações da sala PvP" on public.pvp_room_actions
+  for insert with check (
+    auth.uid() = actor_id
+    and exists (
+      select 1
+      from public.pvp_rooms r
+      where r.code = room_code
+        and (r.host_id = auth.uid() or r.guest_id = auth.uid())
+    )
+  );
+
+-- 14. Permissões (GRANTs)
+grant usage on schema public to anon, authenticated;
+
+-- Leitura pública do catálogo
+grant select on table public.seasons, public.cards to anon, authenticated;
+
+-- Perfis (RLS garante que só altera o próprio perfil; trigger bloqueia is_admin)
+grant select, insert, update on table public.profiles to authenticated;
+
+-- Gerenciamento de cartas (RLS garante que só is_admin = true escreve)
+grant insert, update, delete on table public.cards to authenticated;
+
+-- Inventário, decks, pacotes e batalhas (RLS restringe ao próprio user_id)
+grant select, insert, update on table public.user_cards to authenticated;
+grant select, insert, update, delete on table public.decks to authenticated;
+grant select, insert on table public.pack_openings to authenticated;
+grant select, insert on table public.battles to authenticated;
+
+-- Sequence e RPC da Carta Mítica do Criador
+grant usage, select on sequence public.creator_card_serial_seq to authenticated;
+grant execute on function public.claim_creator_card(text) to authenticated;
+
+-- Salas PvP e ações (RLS restringe criação/atualização/participação)
+grant select, insert, update on table public.pvp_rooms to authenticated;
+grant select, insert on table public.pvp_room_actions to authenticated;
+grant usage, select on sequence public.pvp_room_actions_id_seq to authenticated;
