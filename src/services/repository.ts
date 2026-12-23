@@ -13,6 +13,7 @@ import { generateBoosterPack } from '../game/packs';
 import {
   MAX_DECK_SIZE,
   MAX_SAVED_DECKS,
+  resolveActiveDeck,
   sanitizeAccessoryId,
   sanitizeDeckIds,
   type SavedDeck,
@@ -173,8 +174,7 @@ export function migrateRemovedVariants(state: PersistedAppState): PersistedAppSt
         ]
       : [];
 
-  const activeDeck =
-    savedDecks.find((d) => d.id === state.activeDeckId) ?? savedDecks[0] ?? null;
+  const activeDeck = resolveActiveDeck(savedDecks, state.activeDeckId);
 
   const migratedLastPulls = (state.lastPackPulls ?? []).filter(
     (p) => !(p.card.id in REMOVED_VARIANT_TO_BASE)
@@ -1014,12 +1014,47 @@ export function buildHydratedStateFromRemote(params: {
     updatedAt: typeof d.updated_at === 'string' ? d.updated_at : nowIso,
   }));
 
+  // Diagnóstico não-destrutivo: avisa se houver cartas locais ausentes em public.cards
+  // ou IDs em decks salvos que não existem em public.user_cards / catálogo (ex.: FK pendente).
+  if (remoteCards && remoteCards.length > 0) {
+    const remoteCardIds = new Set(remoteCards.map((c) => c.id));
+    const missingInRemoteCards = INITIAL_CARDS.map((c) => c.id).filter(
+      (id) => !remoteCardIds.has(id)
+    );
+    if (missingInRemoteCards.length > 0) {
+      console.warn(
+        `[AmigoDex Hydration] Carta(s) do catálogo local ausente(s) em public.cards no Supabase (INSERT pendente): ${missingInRemoteCards.join(', ')}`
+      );
+    }
+  }
+
+  const mergedCatalogIds = new Set(mergeCatalog(customCards).map((c) => c.id));
+  for (const deck of savedDecks) {
+    const missingFromCatalog = Array.from(
+      new Set(deck.cardIds.filter((id) => !mergedCatalogIds.has(id)))
+    );
+    const missingFromInventory = Array.from(
+      new Set(deck.cardIds.filter((id) => (inventory[id]?.copies ?? 0) <= 0))
+    );
+    if (missingFromCatalog.length > 0 || missingFromInventory.length > 0) {
+      const parts: string[] = [];
+      if (missingFromCatalog.length > 0) {
+        parts.push(`ausente(s) no catálogo: ${missingFromCatalog.join(', ')}`);
+      }
+      if (missingFromInventory.length > 0) {
+        parts.push(`ausente(s) em public.user_cards: ${missingFromInventory.join(', ')}`);
+      }
+      console.warn(
+        `[AmigoDex Hydration] Deck "${deck.name}" (${deck.id}) possui carta(s) órfã(s) que serão descartadas na sanitização — ${parts.join(' | ')}. Verifique se há INSERT pendente em public.cards.`
+      );
+    }
+  }
+
   const activeRemoteRow = (deckRows ?? []).find((d) => Boolean(d.is_active));
   const activeRemoteId = activeRemoteRow
     ? (activeRemoteRow.client_deck_id || activeRemoteRow.id || '').trim()
     : '';
-  const activeDeck =
-    savedDecks.find((d) => d.id === activeRemoteId) ?? savedDecks[0] ?? null;
+  const activeDeck = resolveActiveDeck(savedDecks, activeRemoteId);
 
   const hasCards = Object.keys(inventory).length > 0;
   const resolvedHasChosenStarter =
@@ -1477,7 +1512,7 @@ async function syncAdminCardToSupabase(card: CardDefinition) {
     has_charge: Boolean(card.hasCharge),
     passive_name: card.passiveName,
     passive_desc: card.passiveDesc,
-    moves: card.moves,
+    moves: card.moves ?? [],
     image_url: card.imageUrl ?? '',
   });
   assertNoSupabaseError('syncAdminCard.cards.upsert', upsertErr);

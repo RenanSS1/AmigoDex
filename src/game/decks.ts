@@ -83,6 +83,24 @@ export function isDeckBattleReady(cardIds: string[]): boolean {
   return cardIds.length === MAX_DECK_SIZE;
 }
 
+/**
+ * Seleciona o deck ativo de forma consistente entre repositório, Álbum e Arena.
+ * Se `activeDeckId` for nulo/vazio ou não existir em `savedDecks`, faz fallback
+ * automático para o primeiro deck completo (8 cartas) e, se nenhum estiver
+ * completo, para o primeiro deck salvo.
+ */
+export function resolveActiveDeck(
+  savedDecks: SavedDeck[],
+  activeDeckId: string | null | undefined
+): SavedDeck | null {
+  if (savedDecks.length === 0) return null;
+  if (activeDeckId) {
+    const exactMatch = savedDecks.find((deck) => deck.id === activeDeckId);
+    if (exactMatch) return exactMatch;
+  }
+  return savedDecks.find((deck) => isDeckBattleReady(deck.cardIds)) ?? savedDecks[0];
+}
+
 export interface ManaCurveBucket {
   cost: number;
   label: string;

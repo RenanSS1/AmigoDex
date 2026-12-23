@@ -31,6 +31,7 @@ import { CREATOR_CARD_ID, OPPONENT_PRESETS } from '../game/cards';
 import {
   MAX_DECK_SIZE,
   isDeckBattleReady,
+  resolveActiveDeck,
   sanitizeAccessoryId,
   type SavedDeck,
 } from '../game/decks';
@@ -1787,7 +1788,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   }, []);
 
   const activeDeck = useMemo(
-    () => savedDecks.find((d) => d.id === activeDeckId) ?? savedDecks[0],
+    () => resolveActiveDeck(savedDecks, activeDeckId),
     [activeDeckId, savedDecks]
   );
 

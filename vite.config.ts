@@ -49,10 +49,10 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
             {
-              urlPattern: /\/cards\/.*\.(webp|jpg|png)$/i,
-              handler: 'CacheFirst',
+              urlPattern: /\/cards\/.*\.(webp|jpg|png)(\?.*)?$/i,
+              handler: 'StaleWhileRevalidate',
               options: {
-                cacheName: 'cards-artwork-cache',
+                cacheName: 'cards-artwork-cache-v3',
                 expiration: {
                   maxEntries: 80,
                   maxAgeSeconds: 60 * 60 * 24 * 30,

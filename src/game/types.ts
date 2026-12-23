@@ -52,7 +52,7 @@ export interface CardDefinition {
   hasCharge?: boolean;
   passiveName: string;
   passiveDesc: string;
-  moves: Move[];
+  moves?: Move[];
   imageUrl?: string;
   cropZoom?: boolean;
   artStyleKey: string;

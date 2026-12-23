@@ -4,8 +4,8 @@
 - **Apelidos no grupo:** Enricão
 - **Atividade no chat:** 92 mensagens (2.5% — #11 do grupo)
 - **Tier / Leva:** Tier 2 — Ativo Recorrente (Leva 2)
-- **Raridade Base Sugerida:** Incomum
-- **Tipo:** ⚔️ **Físico**
+- **Raridade Base:** Comum *(todos os personagens iniciais têm raridade `comum`)*
+- **Tipo:** ⚔️ **Físico** *(reavaliar equilíbrio de tipos ao integrar — distribuição atual em `01_SISTEMA_ELEMENTAL.md`: Tanque 4, Físico 5, Suporte 5, Magia 4)*
 - **Pasta de Fotos:** `03_FOTOS/originais/enrico/`
 
 ## Personalidade & Arquétipo
@@ -20,10 +20,7 @@ O comentarista cirúrgico e sarcástico que aparece no meio da treta só pra sol
 ## Habilidade Passiva
 - **Olho de Mercado (550M):** sempre que destrói uma carta inimiga, ganha `+1` de Ataque.
 
-## Golpes
-1. **1x9 de Singed** (`Físico`): pressão contínua carregando o combate sozinho.
-2. **Gengar de 550M** (`Físico`): ataque espectral pesado movido ao giro de mercado.
-3. **Comentário Cirúrgico** (`Físico`): frase curta de efeito que desequilibra o adversário.
+> **Nota de regra:** golpes não existem mais no jogo — apenas a habilidade passiva.
 
 ## Ideias de Variantes Futuras
 - **Edição Mercador do Gengar** (`Magia`): estética fantasmagórica de alto valor.

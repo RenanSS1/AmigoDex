@@ -161,7 +161,9 @@ test('Single-type 4-class system (tanque, fisico, suporte, magia) and exact cata
     pinto_t1: 'tanque',
     thomas_t1: 'tanque',
     yago_t1: 'tanque',
+    leonardo_ceschin: 'tanque',
     jonathan_t1: 'fisico',
+    enrico: 'fisico',
     erick_gordao_t1: 'fisico',
     daniel_frodo_t1: 'fisico',
     victor_t1: 'fisico',
@@ -180,7 +182,7 @@ test('Single-type 4-class system (tanque, fisico, suporte, magia) and exact cata
   for (const card of INITIAL_CARDS) {
     assert.equal(card.primaryType, expectedTypes[card.id], `${card.id} must have expected single type`);
     assert.equal('secondaryType' in card, false, `${card.id} must not have secondaryType`);
-    for (const move of card.moves) {
+    for (const move of card.moves ?? []) {
       assert.equal(move.type, card.primaryType, `Move ${move.id} must match card primaryType`);
     }
   }
@@ -312,15 +314,15 @@ test('Creator Promo card NEVER drops in booster packs, Amizade is pity-only (1x 
   }
 });
 
-test('Catalog has 15 Tier 1 characters, 1 Mythic Creator, and 1 Accessory (17 cards total)', () => {
-  assert.equal(INITIAL_CARDS.length, 17);
+test('Catalog has 17 Tier 1/base characters, 1 Mythic Creator, and 1 Accessory (19 cards total)', () => {
+  assert.equal(INITIAL_CARDS.length, 19);
 
   const countsBySlug = new Map<string, number>();
   for (const c of INITIAL_CARDS) {
     countsBySlug.set(c.characterSlug, (countsBySlug.get(c.characterSlug) ?? 0) + 1);
   }
 
-  assert.equal(countsBySlug.size, 16);
+  assert.equal(countsBySlug.size, 18);
   for (const [slug, count] of countsBySlug.entries()) {
     if (slug === 'renan_sousa') {
       assert.equal(count, 2, 'renan_sousa must have base + Mythic Creator version');
@@ -549,14 +551,17 @@ test('calculateCardCost formula and reduced Arena card curve (ATK 1-6, HP 1-7, C
   const cost1Cards = INITIAL_CARDS.filter((c) => c.cost === 1);
   assert.ok(cost1Cards.length >= 2, 'Catalog must include at least 2 cost-1 cards for Turn 1');
 
-  // Balance updates: Thomas (2/4, Custo 3, Provocar + Escudo), Matheus Jean (2/3, Custo 2), Enrico (3/3, Custo 3)
+  // Balance updates: Thomas nerf "0,01 centavo" (2/4, Custo 2, Provocar sem Escudo), Matheus Jean (2/3, Custo 2), Enrico (3/3, Custo 3)
   const thomasCard = INITIAL_CARDS.find((c) => c.id === 'thomas_t1')!;
   assert.equal(thomasCard.baseAtk, 2);
   assert.equal(thomasCard.baseHp, 4);
-  assert.equal(thomasCard.cost, 3);
+  assert.equal(thomasCard.passiveTier, 'light');
+  assert.equal(thomasCard.cost, 2);
   assert.equal(thomasCard.hasTaunt, true);
-  assert.equal(thomasCard.hasShield, true);
+  assert.equal(thomasCard.hasShield, false);
   assert.equal(thomasCard.primaryType, 'tanque');
+  assert.equal(thomasCard.passiveName, 'Mão de Vaca');
+  assert.equal(thomasCard.passiveDesc, 'Provocar. Não dou nada, não recebo nada.');
 
   const matheusJeanCard = INITIAL_CARDS.find((c) => c.id === 'matheus_jean_t1')!;
   assert.equal(matheusJeanCard.baseAtk, 2);
@@ -565,6 +570,14 @@ test('calculateCardCost formula and reduced Arena card curve (ATK 1-6, HP 1-7, C
   assert.equal(matheusJeanCard.primaryType, 'suporte');
 
   // Enrico (Tier 2 ficha oficial): 3/3 medium -> (3*1.0 + 3*0.75 + 1.5)/2.5 = 2.7 -> Custo 3
+  const enricoCard = INITIAL_CARDS.find((c) => c.id === 'enrico')!;
+  assert.equal(enricoCard.rarity, 'comum');
+  assert.equal(enricoCard.primaryType, 'fisico');
+  assert.equal(enricoCard.baseAtk, 3);
+  assert.equal(enricoCard.baseHp, 3);
+  assert.equal(enricoCard.passiveTier, 'medium');
+  assert.equal(enricoCard.cost, 3);
+  assert.equal(enricoCard.imageUrl, '/cards/enrico.webp');
   assert.equal(calculateCardCost(3, 3, 'medium'), 3);
 
   // Fichas fechadas: Rafael Foscolo (1/4, light -> 4.75 pts -> custo 2, magia) e Erick Gordão (4/2, medium -> 7.0 pts -> custo 3, fisico)
@@ -594,7 +607,7 @@ test('calculateCardCost formula and reduced Arena card curve (ATK 1-6, HP 1-7, C
 
 test('Moves have no numeric power field and always use valid single-type values', () => {
   for (const card of INITIAL_CARDS) {
-    for (const move of card.moves) {
+    for (const move of card.moves ?? []) {
       assert.equal('power' in (move as unknown as Record<string, unknown>), false, `Move ${move.id} must not have power`);
       assert.equal(isValidElementType(move.type), true, `Move ${move.id} must use one of the 4 official types`);
     }
@@ -949,7 +962,7 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
   m = executeAttack(m, m.player.board[0].uid, { type: 'hero' });
   assert.equal(m.enemy.heroHp, 18);
 
-  // 2. Shield (Thomas & Daniel Frodo) annuls any positive damage once and breaks
+  // 2. Shield (Daniel Frodo) annuls any positive damage once and breaks; Thomas (Taunt only, no Shield)
   m = {
     ...m,
     activeSide: 'player',
@@ -969,7 +982,7 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
           attack: thomas.baseAtk,
           hp: thomas.baseHp,
           taunt: true,
-          shield: true,
+          shield: false,
           charge: false,
           primaryType: thomas.primaryType,
           passiveName: thomas.passiveName,
@@ -1022,12 +1035,12 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
     },
   };
   m = playHandCard(m, 't_hand');
-  assert.equal(m.player.board[0].shield, true);
+  assert.equal(m.player.board[0].shield, false);
   assert.equal(m.player.board[0].taunt, true);
   m = playHandCard(m, 'df_hand');
   assert.equal(m.player.board[1].shield, true);
 
-  // Ready Thomas attacks 5-ATK Yago: Thomas's Shield annuls all 5 damage and breaks!
+  // Ready Daniel Frodo attacks 5-ATK Yago: Daniel Frodo's Shield annuls all 5 damage and breaks!
   m = {
     ...m,
     player: {
@@ -1035,9 +1048,9 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
       board: m.player.board.map((b) => ({ ...b, sleeping: false })),
     },
   };
-  m = executeAttack(m, 't_hand', { type: 'minion', uid: 'e_heavy' });
-  assert.equal(m.player.board[0].hp, thomas.baseHp, 'Shield must annul full 5 damage');
-  assert.equal(m.player.board[0].shield, false, 'Shield must break after absorbing damage');
+  m = executeAttack(m, 'df_hand', { type: 'minion', uid: 'e_heavy' });
+  assert.equal(m.player.board[1].hp, danielFrodo.baseHp, 'Shield must annul full 5 damage');
+  assert.equal(m.player.board[1].shield, false, 'Shield must break after absorbing damage');
 
   // 3. onTurnEnd: Matheus Jean (2/3) heals self +1 HP, Maga heals Hero +1 HP (+ 2+ Suporte synergy!)
   m = {
@@ -1456,7 +1469,7 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
 
 test('Onboarding flow: empty start (0 cards, 0 decks, 100 coins), starter choice excludes Mythic Promo, Day 1 reaches 9 cards & 0 coins, and contextual guidance updates', () => {
   const eligible = getStarterEligibleCards(INITIAL_CARDS);
-  assert.equal(eligible.length, 15);
+  assert.equal(eligible.length, 17);
   assert.equal(
     eligible.some((c) => c.id === CREATOR_CARD_ID || c.isPromo || c.rarity === 'mitica'),
     false,
@@ -1579,6 +1592,8 @@ test('Rarity system uses ONLY the 5 official rarities and excludes mitica from p
     davisao_t1: 'comum',
     vinicius_cintra_t1: 'comum',
     rafael_foscolo_t1: 'comum',
+    leonardo_ceschin: 'comum',
+    enrico: 'comum',
     juka_t1: 'comum',
     daniel_frodo_t1: 'comum',
     erick_gordao_t1: 'comum',
@@ -1654,7 +1669,7 @@ function makeHandCardFromDef(card: CardDefinition, uid: string): HandCard {
 
 test('2+ Tanque synergy reduces first incoming attack per turn by 1 (min 1, shield still annuls) and deactivates below 2', () => {
   const pinto = INITIAL_CARDS.find((c) => c.id === 'pinto_t1')!; // tanque 2/5
-  const thomas = INITIAL_CARDS.find((c) => c.id === 'thomas_t1')!; // tanque 2/4 shield
+  const thomas = INITIAL_CARDS.find((c) => c.id === 'thomas_t1')!; // tanque 2/4
   const jonathan = INITIAL_CARDS.find((c) => c.id === 'jonathan_t1')!; // fisico 2/1
   const maga = INITIAL_CARDS.find((c) => c.id === 'maga_t1')!; // suporte 1/4
 
@@ -1982,30 +1997,17 @@ test('Refactored passives (leonardo_ceschin, davisao, pinto, juka) trigger accur
   const jonathan = INITIAL_CARDS.find((c) => c.id === 'jonathan_t1')!; // fisico
   const maga = INITIAL_CARDS.find((c) => c.id === 'maga_t1')!; // suporte
 
-  // Official Tier 2 definition for Leonardo Ceschin (tanque 1/4, Provocar, +1 HP if Tanque/Suporte ally on board)
-  const leonardoCeschin: CardDefinition = {
-    id: 'leonardo_ceschin_t2',
-    seasonId: 't1-palheimmon',
-    characterSlug: 'leonardo_ceschin',
-    name: 'Leonardo Ceschin',
-    subtitle: 'Diplomata do Grupo',
-    rarity: 'comum',
-    isPromo: false,
-    isTier1Base: false,
-    primaryType: 'tanque',
-    baseAtk: 1,
-    baseHp: 4,
-    baseDef: 80,
-    baseSpd: 65,
-    passiveTier: 'light',
-    cost: calculateCardCost(1, 4, 'light'), // 2
-    hasTaunt: true,
-    passiveName: 'Paz Sim, Violência Não',
-    passiveDesc: 'Provocar. Entrada: se houver outro aliado Tanque ou Suporte em campo, ganha +1 de Vida.',
-    moves: [],
-    artStyleKey: 'leonardo_ceschin',
-    lore: 'Diplomata sensato do grupo.',
-  };
+  const leonardoCeschin = INITIAL_CARDS.find((c) => c.id === 'leonardo_ceschin')!;
+  assert.ok(leonardoCeschin, 'leonardo_ceschin must be registered in INITIAL_CARDS');
+  assert.equal(leonardoCeschin.rarity, 'comum');
+  assert.equal(leonardoCeschin.primaryType, 'tanque');
+  assert.equal(leonardoCeschin.cost, 2);
+  assert.equal(leonardoCeschin.baseAtk, 1);
+  assert.equal(leonardoCeschin.baseHp, 4);
+  assert.equal(leonardoCeschin.passiveTier, 'light');
+  assert.equal(leonardoCeschin.hasTaunt, true);
+  assert.equal(leonardoCeschin.imageUrl, '/cards/leonardo_ceschin.webp');
+  assert.equal('moves' in leonardoCeschin, false, 'leonardo_ceschin must not define a moves field');
 
   let m = createArenaMatch({
     playerCards: [{ card: davisao, stage: 1 }],
@@ -3572,4 +3574,50 @@ test('battleTutorial: persists seen flag safely in localStorage', () => {
   // Undefined storage returns false and does not throw
   assert.equal(hasSeenBattleTutorial(undefined), false);
   assert.doesNotThrow(() => markBattleTutorialSeen(undefined));
+});
+
+test('Enrico passive "Olho de Mercado (550M)": gains +1 ATK on kill (attacking and defending)', () => {
+  const enrico = INITIAL_CARDS.find((c) => c.id === 'enrico')!;
+  const renan = INITIAL_CARDS.find((c) => c.id === 'renan_sousa_t1')!; // 1/2 magia
+
+  let m = createArenaMatch({
+    playerCards: [{ card: enrico, stage: 1 }],
+    enemyCards: [{ card: renan, stage: 1 }],
+    playerGoesFirst: true,
+    rng: () => 0.1,
+  });
+
+  // 1. Attacking kill: Enrico (3/3) destroys Renan (1/2), survives at 3/2 and gains +1 ATK -> 4/2
+  m = {
+    ...m,
+    activeSide: 'player',
+    player: {
+      ...m.player,
+      board: [makeMinion(enrico, 'p_enrico', { attack: 3, hp: 3, maxHp: 3 })],
+    },
+    enemy: {
+      ...m.enemy,
+      board: [makeMinion(renan, 'e_renan_1', { attack: 1, hp: 2, maxHp: 2 })],
+    },
+  };
+  m = executeAttack(m, 'p_enrico', { type: 'minion', uid: 'e_renan_1' });
+  assert.equal(m.enemy.board.length, 0);
+  assert.equal(m.player.board.length, 1);
+  assert.equal(m.player.board[0].attack, 4, 'Enrico gains +1 ATK when killing as attacker');
+  assert.equal(m.player.board[0].hp, 2);
+
+  // 2. Defending kill: enemy attacks Enrico (4/2) with Renan (1/2), Renan dies, Enrico survives at 1 HP and gains +1 ATK -> 5/1
+  m = {
+    ...m,
+    activeSide: 'enemy',
+    enemy: {
+      ...m.enemy,
+      board: [makeMinion(renan, 'e_renan_2', { attack: 1, hp: 2, maxHp: 2 })],
+    },
+  };
+  m = executeAttack(m, 'e_renan_2', { type: 'minion', uid: 'p_enrico' });
+  assert.equal(m.enemy.board.length, 0);
+  assert.equal(m.player.board.length, 1);
+  assert.equal(m.player.board[0].attack, 5, 'Enrico gains +1 ATK when killing as defender');
+  assert.equal(m.player.board[0].hp, 1);
 });

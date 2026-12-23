@@ -1572,11 +1572,14 @@ export function executeAttack(
   let updatedAttacker: BoardMinion = { ...atkHit.updated, hasAttackedThisTurn: true };
   let updatedDefender: BoardMinion = { ...defHit.updated };
 
-  // onKill: Erick Gordão (Mistura Borbulhante) ganha +1 de Ataque sempre que destrói uma carta inimiga
+  // onKill: cartas com gatilho +1 ATQ ao destruir uma carta inimiga
+  // (Erick Gordão — Mistura Borbulhante; Enrico — Olho de Mercado (550M))
+  const hasOnKillAtkBuff = (slug: string) => slug === 'erick_gordao' || slug === 'enrico';
+
   if (
     updatedDefender.hp <= 0 &&
     updatedAttacker.hp > 0 &&
-    updatedAttacker.card.characterSlug === 'erick_gordao'
+    hasOnKillAtkBuff(updatedAttacker.card.characterSlug)
   ) {
     updatedAttacker = { ...updatedAttacker, attack: updatedAttacker.attack + 1 };
     const evKill = pushEvent(events, nextUid, {
@@ -1595,7 +1598,7 @@ export function executeAttack(
   if (
     updatedAttacker.hp <= 0 &&
     updatedDefender.hp > 0 &&
-    updatedDefender.card.characterSlug === 'erick_gordao'
+    hasOnKillAtkBuff(updatedDefender.card.characterSlug)
   ) {
     updatedDefender = { ...updatedDefender, attack: updatedDefender.attack + 1 };
     const evKillDef = pushEvent(events, nextUid, {

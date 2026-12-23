@@ -22,7 +22,7 @@ As artes estilizadas geradas por IA ficarão salvas depois em `03_FOTOS/geradas/
 | Renan Sousa | Tier 1 | `03_FOTOS/originais/renan_sousa/` | OK (`base.jpg`) |
 | Pinto | Tier 1 | `03_FOTOS/originais/pinto/` | OK (`base.jpg`) |
 | Maga | Tier 1 | `03_FOTOS/originais/maga/` | OK (`base.jpg`) |
-| Enrico | Tier 2 | `03_FOTOS/originais/enrico/` | Faltando |
+| Enrico | Tier 2 | `03_FOTOS/originais/enrico/` | OK (arte final em `public/cards/enrico.webp`) |
 | Daniel Francisco Mendonça (Frodo) | Tier 2 | `03_FOTOS/originais/daniel_frodo/` | OK (`base.jpg`) |
 | Leonardo Ceschin | Tier 2 | `03_FOTOS/originais/leonardo_ceschin/` | Faltando |
 | Vinicius Cintra | Tier 3 | `03_FOTOS/originais/vinicius_cintra/` | OK (`base.jpg`) |
@@ -30,7 +30,7 @@ As artes estilizadas geradas por IA ficarão salvas depois em `03_FOTOS/geradas/
 | Rafael Foscolo | Raro | `03_FOTOS/originais/rafael_foscolo/` | OK (`base.jpg`) |
 | Erick Gordao | Raro | `03_FOTOS/originais/erick_gordao/` | OK (`base.jpg`) |
 
-*(Para não poluir os arquivos de documentação, os números de telefone não são armazenados nas fichas do projeto. Resumo atual: **15 fotos enviadas / 2 pendentes** — 100% do Tier 1 completo!)*
+*(Para não poluir os arquivos de documentação, os números de telefone não são armazenados nas fichas do projeto. Resumo atual: **16 artes/fotos prontas / 1 pendente** — 100% do Tier 1 completo!)*
 
 ## Direção de Arte Definida — "AmigoDex" (Pokémon + LoL)
 - **Visual geral:** ilustração anime/semi-painterly colorida e vibrante, misturando dinamismo de **splash art de LoL** com composição de **carta Full Art de Pokémon TCG**.

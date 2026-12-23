@@ -97,7 +97,7 @@ export function classifyPassiveEffectType(event: ArenaEvent): PassiveEffectType 
     return 'damage';
   }
 
-  // Ganho de Escudo (ex.: Thomas, Criador Mítica, Yago Admin)
+  // Ganho de Escudo (ex.: Daniel Frodo, Criador Mítica, Yago Admin)
   if (event.kind === 'shield' || event.tone === 'shield') {
     return 'shield';
   }
