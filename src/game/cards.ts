@@ -726,7 +726,7 @@ export const INITIAL_CARDS: CardDefinition[] = [
     cost: calculateCardCost(5, 6, 'strong'), // 5
     hasTaunt: true,
     passiveName: 'Autoridade de Admin',
-    passiveDesc: 'Provocar. 1x por partida, evita dano fatal ficando com 1 de Vida e Escudo.',
+    passiveDesc: 'Provocar. 1x por partida, evita dano fatal ficando com 1 de Vida.',
     moves: [
       {
         id: 'yago_m1',

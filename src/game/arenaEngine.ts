@@ -53,6 +53,7 @@ export interface BoardMinion {
   passiveName: string;
   passiveDesc: string;
   adminGuardUsed: boolean;
+  hitsTaken?: number;
   autoHuntStacks: number;
   tankSynergyUsedThisTurn?: boolean;
   appliedAccessories?: string[];
@@ -728,6 +729,7 @@ function applyMinionDamage(
       updated: {
         ...minion,
         shield: false,
+        hitsTaken: (minion.hitsTaken ?? 0) + 1,
       },
       damageTaken: 0,
       passiveText: 'ESCUDO!',
@@ -773,22 +775,24 @@ function applyMinionDamage(
 
   let nextHp = minion.hp - effectiveDamage;
   let adminGuardUsed = minion.adminGuardUsed;
-  let nextShield: boolean = minion.shield;
+  const prevHitsTaken = minion.hitsTaken ?? 0;
+  const isFirstHit = prevHitsTaken === 0 && minion.hp === minion.maxHp;
   let triggeredAdminGuard = false;
 
-  // Yago (fatalPrevented 1x por partida): evita dano fatal ficando com 1 de Vida e Escudo
+  // Yago (Autoridade de Admin — 1x por partida): apenas no 1º hit recebido, se sofrer dano fatal >= 6, sobrevive com 1 de Vida (sem Escudo)
   if (
     minion.card.characterSlug === 'yago' &&
     !options.sideAdminGuardUsed &&
     !adminGuardUsed &&
+    isFirstHit &&
+    effectiveDamage >= 6 &&
     nextHp <= 0
   ) {
     adminGuardUsed = true;
     triggeredAdminGuard = true;
     nextHp = 1;
-    nextShield = true;
-    passiveText = 'ADMIN! +ESCUDO';
-    passiveTone = 'shield';
+    passiveText = 'ADMIN! 1 HP';
+    passiveTone = 'buff';
   }
 
   // Pinto (Projeto Shape): ao sobreviver a um ataque, cura +1 de Vida se houver um aliado Suporte em campo
@@ -810,8 +814,8 @@ function applyMinionDamage(
     updated: {
       ...minion,
       hp: Math.max(0, nextHp),
-      shield: nextShield,
       adminGuardUsed,
+      hitsTaken: prevHitsTaken + 1,
       tankSynergyUsedThisTurn,
     },
     damageTaken: effectiveDamage,
@@ -1008,6 +1012,7 @@ export function playHandCard(
     passiveName: handCard.passiveName,
     passiveDesc: handCard.passiveDesc,
     adminGuardUsed: false,
+    hitsTaken: 0,
     autoHuntStacks: 0,
     tankSynergyUsedThisTurn: false,
   };

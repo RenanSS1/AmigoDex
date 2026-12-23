@@ -18,7 +18,7 @@ O "General / Ditador" que **criou o grupo *PalHeimMon*** (*"eu criei"*) e exerce
 - **Peso da Passiva:** `strong` (2.5)
 
 ## Habilidade Passiva
-- **Autoridade de Admin:** **Provocar**. Uma vez por partida, ao sofrer dano fatal, sobrevive com `1` de Vida e ganha **Escudo**.
+- **Autoridade de Admin:** **Provocar**. 1x por partida, evita dano fatal ficando com `1` de Vida *(regra técnica: ativa apenas no **1º hit recebido** pelo Yago se sofrer dano fatal de **6 ou mais**; não concede Escudo)*.
 
 ## Golpes
 1. **Martelo do Ban** (`Tanque`): impacto sólido com autoridade absoluta de admin.

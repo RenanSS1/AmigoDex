@@ -1431,7 +1431,14 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
   m = executeAttack(m, 'phys_atk', { type: 'minion', uid: 'e_raf' });
   assert.equal(m.enemy.board[0].hp, 2, 'Rafael Foscolo reduces 3 Físico damage by 1 (3 - 1 = 2 dmg -> 2 HP)');
 
-  // 7. Yago fatalPrevented 1x per match -> leaves 1 HP + Shield
+  // 7. Yago Autoridade de Admin (1x per match, 1st hit only, fatal damage >= 6 -> 1 HP, NO Shield)
+  assert.equal(
+    yago.passiveDesc,
+    'Provocar. 1x por partida, evita dano fatal ficando com 1 de Vida.'
+  );
+  assert.equal(yago.passiveDesc.toLowerCase().includes('escudo'), false);
+
+  // 7a. 1st hit with fatal damage >= 6: activates, stays at 1 HP and WITHOUT Shield
   m = {
     ...m,
     activeSide: 'player',
@@ -1440,31 +1447,120 @@ test('Keywords (Charge, Shield, Taunt) and all card passive triggers execute fai
       board: [
         { ...victorHealthy, uid: 'big_1', card: criador, attack: 6, hp: 7, maxHp: 7, primaryType: 'magia' },
         { ...victorHealthy, uid: 'big_2', card: criador, attack: 6, hp: 7, maxHp: 7, primaryType: 'magia' },
-        { ...victorHealthy, uid: 'big_3', card: criador, attack: 6, hp: 7, maxHp: 7, primaryType: 'magia' },
       ],
     },
     enemy: {
       ...m.enemy,
       adminGuardUsed: false,
       board: [
-        { ...victorHealthy, uid: 'e_yago', card: yago, attack: 2, hp: 4, maxHp: 6, taunt: true, primaryType: 'tanque' },
+        { ...victorHealthy, uid: 'e_yago', card: yago, attack: 2, hp: 6, maxHp: 6, hitsTaken: 0, taunt: true, primaryType: 'tanque' },
       ],
     },
   };
-  // 1st lethal attack triggers Yago's Autoridade de Admin -> 1 HP + Shield!
   m = executeAttack(m, 'big_1', { type: 'minion', uid: 'e_yago' });
-  assert.equal(m.enemy.board[0].hp, 1);
-  assert.equal(m.enemy.board[0].shield, true);
+  assert.equal(m.enemy.board.length, 1);
+  assert.equal(m.enemy.board[0].hp, 1, '1st fatal hit >= 6 leaves Yago at 1 HP');
+  assert.equal(m.enemy.board[0].shield, false, 'Autoridade de Admin must NOT grant Shield');
   assert.equal(m.enemy.adminGuardUsed, true);
 
-  // 2nd attack breaks the newly gained Shield (1 HP remains)
+  // Next hit kills Yago immediately (no Shield and passive already used)
   m = executeAttack(m, 'big_2', { type: 'minion', uid: 'e_yago' });
-  assert.equal(m.enemy.board[0].hp, 1);
-  assert.equal(m.enemy.board[0].shield, false);
+  assert.equal(m.enemy.board.length, 0, 'Follow-up hit kills 1 HP Yago cleanly without Shield');
 
-  // 3rd attack kills Yago cleanly since fatalPrevented is 1x per match
-  m = executeAttack(m, 'big_3', { type: 'minion', uid: 'e_yago' });
-  assert.equal(m.enemy.board.length, 0);
+  // 7b. 2nd fatal hit (even >= 6) after taking a smaller 1st hit does NOT trigger
+  m = {
+    ...m,
+    activeSide: 'player',
+    player: {
+      ...m.player,
+      board: [
+        { ...victorHealthy, uid: 'chip_1', card: jonathan, attack: 2, hp: 5, maxHp: 5, primaryType: 'fisico' },
+        { ...victorHealthy, uid: 'big_after_chip', card: criador, attack: 6, hp: 7, maxHp: 7, primaryType: 'magia' },
+      ],
+    },
+    enemy: {
+      ...m.enemy,
+      adminGuardUsed: false,
+      board: [
+        { ...victorHealthy, uid: 'e_yago_chip', card: yago, attack: 2, hp: 6, maxHp: 6, hitsTaken: 0, taunt: true, primaryType: 'tanque' },
+      ],
+    },
+  };
+  m = executeAttack(m, 'chip_1', { type: 'minion', uid: 'e_yago_chip' });
+  assert.equal(m.enemy.board[0].hp, 4, '1st smaller hit reduces Yago to 4 HP');
+  assert.equal(m.enemy.adminGuardUsed, false);
+
+  m = executeAttack(m, 'big_after_chip', { type: 'minion', uid: 'e_yago_chip' });
+  assert.equal(m.enemy.board.length, 0, '2nd fatal hit >= 6 must kill Yago because it is not the 1st hit');
+  assert.equal(m.enemy.adminGuardUsed, false, 'Passive must not be consumed when it did not activate');
+
+  // 7c. 1st hit < 6 followed by lethal hits < 6 does NOT trigger upon reaching 0 HP (and direct fatal < 6 also does not trigger)
+  m = {
+    ...m,
+    activeSide: 'player',
+    player: {
+      ...m.player,
+      board: [
+        { ...victorHealthy, uid: 'mid_1', card: jonathan, attack: 3, hp: 5, maxHp: 5, primaryType: 'fisico' },
+        { ...victorHealthy, uid: 'mid_2', card: criador, attack: 3, hp: 5, maxHp: 5, primaryType: 'magia' },
+      ],
+    },
+    enemy: {
+      ...m.enemy,
+      adminGuardUsed: false,
+      board: [
+        { ...victorHealthy, uid: 'e_yago_mid', card: yago, attack: 2, hp: 6, maxHp: 6, hitsTaken: 0, taunt: true, primaryType: 'tanque' },
+      ],
+    },
+  };
+  m = executeAttack(m, 'mid_1', { type: 'minion', uid: 'e_yago_mid' });
+  assert.equal(m.enemy.board[0].hp, 3);
+  m = executeAttack(m, 'mid_2', { type: 'minion', uid: 'e_yago_mid' });
+  assert.equal(m.enemy.board.length, 0, 'Hits < 6 reaching 0 HP must kill Yago without activating passive');
+  assert.equal(m.enemy.adminGuardUsed, false);
+
+  // Direct 1st hit fatal with damage < 6 (e.g. 5 dmg on 5/5 Yago) also must NOT trigger
+  m = {
+    ...m,
+    activeSide: 'player',
+    player: {
+      ...m.player,
+      board: [
+        { ...victorHealthy, uid: 'five_atk', card: jonathan, attack: 5, hp: 5, maxHp: 5, primaryType: 'fisico' },
+      ],
+    },
+    enemy: {
+      ...m.enemy,
+      adminGuardUsed: false,
+      board: [
+        { ...victorHealthy, uid: 'e_yago_5hp', card: yago, attack: 2, hp: 5, maxHp: 5, hitsTaken: 0, taunt: true, primaryType: 'tanque' },
+      ],
+    },
+  };
+  m = executeAttack(m, 'five_atk', { type: 'minion', uid: 'e_yago_5hp' });
+  assert.equal(m.enemy.board.length, 0, 'Fatal 1st hit with damage < 6 must NOT activate Autoridade de Admin');
+  assert.equal(m.enemy.adminGuardUsed, false);
+
+  // 7d. Attempting to trigger a 2nd time in the same match (another full-HP Yago after adminGuardUsed = true) must NOT trigger
+  m = {
+    ...m,
+    activeSide: 'player',
+    player: {
+      ...m.player,
+      board: [
+        { ...victorHealthy, uid: 'big_second_match', card: criador, attack: 6, hp: 7, maxHp: 7, primaryType: 'magia' },
+      ],
+    },
+    enemy: {
+      ...m.enemy,
+      adminGuardUsed: true,
+      board: [
+        { ...victorHealthy, uid: 'e_yago_second', card: yago, attack: 2, hp: 6, maxHp: 6, hitsTaken: 0, adminGuardUsed: false, taunt: true, primaryType: 'tanque' },
+      ],
+    },
+  };
+  m = executeAttack(m, 'big_second_match', { type: 'minion', uid: 'e_yago_second' });
+  assert.equal(m.enemy.board.length, 0, 'Autoridade de Admin must not activate a 2nd time in the same match');
 });
 
 test('Onboarding flow: empty start (0 cards, 0 decks, 100 coins), starter choice excludes Mythic Promo, Day 1 reaches 9 cards & 0 coins, and contextual guidance updates', () => {
@@ -2316,15 +2412,15 @@ test('Arena defeat rules: Hero HP <= 0 and immediate defeat on empty board, empt
       ...m.enemy,
       heroHp: 20,
       adminGuardUsed: false,
-      board: [makeMinion(yago, 'e_yago_last', { attack: 1, hp: 2, maxHp: 6 })],
+      board: [makeMinion(yago, 'e_yago_last', { attack: 1, hp: 6, maxHp: 6, hitsTaken: 0 })],
       hand: [],
       deck: [],
     },
   };
   m = executeAttack(m, 'p_killer', { type: 'minion', uid: 'e_yago_last' });
-  assert.equal(m.enemy.board.length, 1, 'Yago survives fatal damage with 1 HP + Shield');
+  assert.equal(m.enemy.board.length, 1, 'Yago survives 1st fatal hit >= 6 with 1 HP (no Shield)');
   assert.equal(m.enemy.board[0].hp, 1);
-  assert.equal(m.enemy.board[0].shield, true);
+  assert.equal(m.enemy.board[0].shield, false);
   assert.equal(m.winner, null, 'Match must continue while Yago survives on board');
 
   // 5. Playing Cristal de Poder as the very last card with empty board & deck triggers immediate defeat
