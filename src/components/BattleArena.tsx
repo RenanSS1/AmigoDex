@@ -115,7 +115,15 @@ import {
   type PvpRoomRow,
 } from '../services/pvp';
 import { isSupabaseConfigured } from '../services/supabase';
+import {
+  fetchPveStageClearsSummary,
+  mergeLocalPveStageClear,
+  normalizePveRounds,
+  type PveStageClearSummary,
+} from '../services/pveClears';
+import { getEffectiveCardSerialNumber, waitForPendingSupabaseSync } from '../services/repository';
 import { PvpHubPanel } from './PvpHubPanel';
+import { PveStageClearsBar } from './PveStageClearsBar';
 import { BattleTutorialModal } from './BattleTutorialModal';
 import { CardArtwork } from './CardArtwork';
 import { ElementCrest, ElementIcon } from './ElementBadge';
@@ -192,7 +200,7 @@ interface BattleArenaProps {
   savedDecks: SavedDeck[];
   activeDeckId: string;
   clearedPveIds: string[];
-  profile?: Pick<PlayerProfile, 'id' | 'displayName' | 'avatarUrl' | 'level' | 'winsPvp'>;
+  profile?: Pick<PlayerProfile, 'id' | 'displayName' | 'avatarUrl' | 'level' | 'winsPvp' | 'isTestAccount'>;
   isSupabaseSignedIn?: boolean;
   initialPvpRoomCode?: string | null;
   onClearPvpRoomInvite?: () => void;
@@ -209,6 +217,7 @@ interface BattleArenaProps {
     rewardXp: number;
   }) => Promise<{
     unlockedCreatorSerial?: number;
+    unlockedCreatorCard?: boolean;
     isFirstClear: boolean;
     isTrainingReplay: boolean;
     gainedCoins: number;
@@ -1037,6 +1046,12 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   const [arenaTab, setArenaTab] = useState<'pvp' | 'pve'>('pvp');
   const [pvpHubRefreshKey, setPvpHubRefreshKey] = useState(0);
   const [openPvpRoomsCount, setOpenPvpRoomsCount] = useState(0);
+  const [pveClearsByStage, setPveClearsByStage] = useState<Record<string, PveStageClearSummary>>({});
+  const [pveClearsLoading, setPveClearsLoading] = useState(false);
+  const [pveClearsLoadedOnce, setPveClearsLoadedOnce] = useState(false);
+  const [pveClearsError, setPveClearsError] = useState<string | null>(null);
+  const [pveClearsRefreshKey, setPveClearsRefreshKey] = useState(0);
+  const [expandedPveStageId, setExpandedPveStageId] = useState<string | null>(null);
   const [tutorialOpen, setTutorialOpen] = useState<boolean>(() => !hasSeenBattleTutorial());
   const handleCloseTutorial = () => {
     markBattleTutorialSeen();
@@ -1081,6 +1096,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     isFirstClear: boolean;
     isTrainingReplay: boolean;
     unlockedCreatorSerial?: number;
+    unlockedCreatorCard?: boolean;
     isPvp?: boolean;
     opponentName?: string;
   } | null>(null);
@@ -2454,6 +2470,8 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         ) {
           setPvpReconnectRoom(room);
           void startPvpMatch(room);
+        } else if (room && room.status === 'waiting' && room.host_id === profile.id) {
+          // Mantém o código salvo para que o PvpHubPanel restaure o gerenciamento da sala aberta
         } else {
           clearActivePvpRoomCode();
         }
@@ -2548,6 +2566,40 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [coinTossPhase, isAnimating, match, pvpRoom, pvpTurnSecondsLeft]);
 
+  // Load collective PvE stage clears when viewing the PvE tab
+  useEffect(() => {
+    if (match || arenaTab !== 'pve' || !isSupabaseConfigured || !isSupabaseSignedIn) {
+      return;
+    }
+
+    let cancelled = false;
+    setPveClearsLoading(true);
+    setPveClearsError(null);
+
+    fetchPveStageClearsSummary()
+      .then((summaryMap) => {
+        if (cancelled) return;
+        setPveClearsByStage(summaryMap);
+        setPveClearsLoadedOnce(true);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setPveClearsError(
+          err instanceof Error ? err.message : 'Não foi possível carregar os clears PvE.'
+        );
+        setPveClearsLoadedOnce(true);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setPveClearsLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [arenaTab, isSupabaseSignedIn, match, pveClearsRefreshKey]);
+
   // Trigger 2-phase win/loss choreography when match.winner appears (after pending impact animations finish)
   useEffect(() => {
     if (!match?.winner || (!selectedPreset && !pvpRoom) || isAnimating) return;
@@ -2594,23 +2646,36 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           });
         });
       } else if (selectedPreset) {
+        const safeTurns = normalizePveRounds(match.turnNumber);
+        if (won && !profile?.isTestAccount) {
+          const optimisticEntry = {
+            stageId: selectedPreset.id,
+            userId: profile?.id ?? 'local-player',
+            displayName: profile?.displayName ?? 'Você',
+            rounds: safeTurns,
+            clearedAt: new Date().toISOString(),
+          };
+          setPveClearsByStage((prev) => mergeLocalPveStageClear(prev, optimisticEntry));
+        }
+
         onFinishBattle({
           mode: selectedPreset.mode,
           opponentId: selectedPreset.id,
           won,
-          turns: match.turnNumber,
+          turns: safeTurns,
           rewardCoins: selectedPreset.rewardCoins,
           rewardXp: selectedPreset.rewardXp,
         }).then((res) => {
           setOutcome({
             won,
             reason,
-            turns: match.turnNumber,
+            turns: safeTurns,
             rewardCoins: res.gainedCoins,
             rewardXp: res.gainedXp,
             isFirstClear: res.isFirstClear,
             isTrainingReplay: res.isTrainingReplay,
             unlockedCreatorSerial: res.unlockedCreatorSerial,
+            unlockedCreatorCard: res.unlockedCreatorCard,
             isPvp: false,
             opponentName: selectedPreset.name,
           });
@@ -2688,6 +2753,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     }
 
     setDeckValidationError(null);
+    setExpandedPveStageId(null);
     clearCoinTimers();
     clearEndBattleTimer();
     resetAnimVisuals();
@@ -2729,6 +2795,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
 
   const exitBattle = () => {
     const wasPvp = Boolean(pvpRoomRef.current);
+    const wasPve = !wasPvp && Boolean(selectedPreset);
     clearCoinTimers();
     clearEndBattleTimer();
     resetAnimVisuals();
@@ -2739,6 +2806,11 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
       onClearPvpRoomInvite?.();
       setArenaTab('pvp');
       setPvpHubRefreshKey((k) => k + 1);
+    }
+    if (wasPve) {
+      void waitForPendingSupabaseSync().finally(() => {
+        setPveClearsRefreshKey((k) => k + 1);
+      });
     }
     pvpRoomRef.current = null;
     pvpActionsRef.current = [];
@@ -2859,6 +2931,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
               data-testid="arena-tab-pvp"
               onClick={() => {
                 soundFx.playClick();
+                setExpandedPveStageId(null);
                 setArenaTab('pvp');
               }}
               className={`arena-clip-chamfer-sm min-h-[38px] px-4 text-xs font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
@@ -3052,7 +3125,25 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           />
         ) : (
           /* Opponents Grid (PvE) */
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="space-y-3">
+            {pveClearsError && (
+              <div
+                role="alert"
+                data-testid="pve-clears-error-banner"
+                className="rounded-lg bg-rose-950/45 border border-rose-500/40 px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-rose-100"
+              >
+                <span className="truncate">Erro ao carregar clears: {pveClearsError}</span>
+                <button
+                  type="button"
+                  onClick={() => setPveClearsRefreshKey((k) => k + 1)}
+                  className="shrink-0 font-bold text-rose-200 hover:text-white underline underline-offset-2 cursor-pointer"
+                >
+                  Tentar novamente
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {OPPONENT_PRESETS.map((preset) => {
             const isCreator = preset.id === 'creator_challenge';
             const creatorOwned = Boolean(inventory[CREATOR_CARD_ID]);
@@ -3126,11 +3217,43 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                     </div>
                   )}
 
-                  {isCreator && creatorOwned && (
-                    <p className="text-[11px] text-emerald-300 font-semibold font-mono-num">
-                      Promo #{String(inventory[CREATOR_CARD_ID]?.serialNumber ?? 1).padStart(3, '0')}
-                    </p>
-                  )}
+                  {isCreator && creatorOwned && (() => {
+                    const effectiveSerial = getEffectiveCardSerialNumber(
+                      inventory[CREATOR_CARD_ID]?.serialNumber,
+                      profile?.isTestAccount
+                    );
+                    if (effectiveSerial) {
+                      return (
+                        <p className="text-[11px] text-emerald-300 font-semibold font-mono-num">
+                          Promo #{String(effectiveSerial).padStart(3, '0')}
+                        </p>
+                      );
+                    }
+                    if (profile?.isTestAccount) {
+                      return (
+                        <p className="text-[11px] text-amber-300/90 font-semibold">
+                          Promo (Conta de testes · fora da série oficial)
+                        </p>
+                      );
+                    }
+                    return (
+                      <p className="text-[11px] text-emerald-300 font-semibold">
+                        Promo Mítica desbloqueada
+                      </p>
+                    );
+                  })()}
+
+                  <PveStageClearsBar
+                    stageId={preset.id}
+                    summary={pveClearsByStage[preset.id]}
+                    currentUserId={profile?.id}
+                    isLoading={pveClearsLoading && !pveClearsLoadedOnce}
+                    expanded={expandedPveStageId === preset.id}
+                    onToggle={() => {
+                      soundFx.playClick();
+                      setExpandedPveStageId((prev) => (prev === preset.id ? null : preset.id));
+                    }}
+                  />
 
                   <button
                     type="button"
@@ -3160,6 +3283,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
               </div>
             );
           })}
+            </div>
           </div>
         )}
 
@@ -4977,15 +5101,18 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
               </p>
             </div>
 
-            {outcome.unlockedCreatorSerial && (
+            {(outcome.unlockedCreatorCard || outcome.unlockedCreatorSerial) && (
               <div className="rounded-lg bg-[#1D1508] border border-[#F6E2A5] p-3 text-left space-y-1">
                 <p className="text-xs font-bold text-[#F6E2A5] flex items-center gap-1.5">
                   <Award className="w-4 h-4 shrink-0" />
                   EDIÇÃO DO CRIADOR • T1 DESBLOQUEADA!
                 </p>
                 <p className="text-xs text-slate-200">
-                  Promo Mítica #
-                  {String(outcome.unlockedCreatorSerial).padStart(3, '0')} adicionada à coleção!
+                  {outcome.unlockedCreatorSerial
+                    ? `Promo Mítica #${String(outcome.unlockedCreatorSerial).padStart(3, '0')} adicionada à coleção!`
+                    : profile?.isTestAccount
+                    ? 'Promo Mítica adicionada (conta de testes — sem número oficial de série).'
+                    : 'Promo Mítica adicionada à coleção!'}
                 </p>
               </div>
             )}

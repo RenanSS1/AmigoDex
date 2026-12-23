@@ -539,9 +539,9 @@ export const AmigoCard: React.FC<AmigoCardProps> = ({
                     EDIÇÃO DO CRIADOR • T1
                   </span>
                 </div>
-                {serialNumber && (
+                {typeof serialNumber === 'number' && Number.isFinite(serialNumber) && serialNumber > 0 && (
                   <span className="font-mono-num text-[9px] font-bold text-[#F6E2A5] bg-black/85 rounded px-1.5 py-0.5 border border-[#C89B3C]/65 shrink-0">
-                    #{String(serialNumber).padStart(3, '0')}
+                    #{String(Math.floor(serialNumber)).padStart(3, '0')}
                   </span>
                 )}
               </div>

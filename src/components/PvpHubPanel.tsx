@@ -27,6 +27,7 @@ import {
   buildPvpWhatsAppUrl,
   clearActivePvpRoomCode,
   createPvpRoom,
+  fetchMyWaitingPvpRoom,
   fetchOpenPvpRooms,
   fetchPvpRanking,
   fetchPvpRoom,
@@ -48,7 +49,7 @@ import { signInWithGoogle } from '../services/supabase';
 import { ArenaChamferPlate, ArenaHorizontalFillet } from './ArenaHudPrimitives';
 
 export interface PvpHubPanelProps {
-  profile?: Pick<PlayerProfile, 'id' | 'displayName' | 'avatarUrl' | 'level' | 'winsPvp'>;
+  profile?: Pick<PlayerProfile, 'id' | 'displayName' | 'avatarUrl' | 'level' | 'winsPvp' | 'isTestAccount'>;
   isAuthenticated: boolean;
   isSupabaseAvailable: boolean;
   isDeckReady: boolean;
@@ -169,6 +170,7 @@ export const PvpHubPanel: React.FC<PvpHubPanelProps> = ({
   const [joiningOpenCode, setJoiningOpenCode] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
+  const [closingRoomCode, setClosingRoomCode] = useState<string | null>(null);
   const [lobbyError, setLobbyError] = useState<string | null>(null);
   const [copiedState, setCopiedState] = useState<'none' | 'code' | 'link'>('none');
 
@@ -244,11 +246,22 @@ export const PvpHubPanel: React.FC<PvpHubPanelProps> = ({
     }
 
     setIsLoadingHub(true);
-    const [roomsRes, rankingRes, matchesRes] = await Promise.allSettled([
+    const [roomsRes, rankingRes, matchesRes, myRoomRes] = await Promise.allSettled([
       fetchOpenPvpRooms(),
       fetchPvpRanking(),
       fetchRecentPvpMatches(8),
+      fetchMyWaitingPvpRoom(),
     ]);
+
+    if (myRoomRes.status === 'fulfilled') {
+      const myWaiting = myRoomRes.value;
+      if (myWaiting) {
+        setHostingRoom(myWaiting);
+        saveActivePvpRoomCode(myWaiting.code);
+      } else {
+        setHostingRoom(null);
+      }
+    }
 
     if (roomsRes.status === 'fulfilled') {
       setOpenRooms(roomsRes.value);
@@ -443,6 +456,40 @@ export const PvpHubPanel: React.FC<PvpHubPanelProps> = ({
     }
   };
 
+  const handleCloseOwnOpenRoom = async (code: string) => {
+    setClosingRoomCode(code);
+    setLobbyError(null);
+    try {
+      if (hostingRoom?.code === code) {
+        await cleanupLobbySubscription();
+        clearActivePvpRoomCode();
+        setHostingRoom(null);
+      }
+      await finishPvpRoom(code, null, 'abandoned');
+    } catch (err) {
+      setLobbyError(err instanceof Error ? err.message : 'Erro ao fechar sala.');
+    } finally {
+      setClosingRoomCode(null);
+      void loadOpenRooms(true);
+    }
+  };
+
+  const handleManageOwnOpenRoom = async (code: string) => {
+    setLobbyError(null);
+    try {
+      const room = await fetchPvpRoom(code);
+      if (!room || room.status !== 'waiting') {
+        setLobbyError('Esta sala não está mais aguardando oponente.');
+        void loadOpenRooms(true);
+        return;
+      }
+      saveActivePvpRoomCode(room.code);
+      setHostingRoom(room);
+    } catch (err) {
+      setLobbyError(err instanceof Error ? err.message : 'Erro ao carregar sala.');
+    }
+  };
+
   const joinRoomByCode = async (rawCode: string, fromOpenList = false) => {
     const normalized = normalizeRoomCode(rawCode);
     if (!isValidRoomCode(normalized) || !isDeckReady || isJoining || isCreating) return;
@@ -516,9 +563,15 @@ export const PvpHubPanel: React.FC<PvpHubPanelProps> = ({
               <div className="flex items-center gap-2 flex-wrap mt-0.5">
                 <span
                   data-testid="pvp-player-rank-badge"
-                  className="text-xs font-bold text-sky-300 whitespace-nowrap"
+                  className={`text-xs font-bold whitespace-nowrap ${
+                    profile?.isTestAccount ? 'text-amber-300' : 'text-sky-300'
+                  }`}
                 >
-                  {myRank !== null ? `#${myRank} no Ranking` : 'Sem ranking ainda'}
+                  {profile?.isTestAccount
+                    ? 'Conta de testes · fora do ranking oficial'
+                    : myRank !== null
+                    ? `#${myRank} no Ranking`
+                    : 'Sem ranking ainda'}
                 </span>
               </div>
             </div>
@@ -961,9 +1014,33 @@ export const PvpHubPanel: React.FC<PvpHubPanelProps> = ({
                   </div>
 
                   {isMine ? (
-                    <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded bg-[#C89B3C]/18 border border-[#C89B3C]/45 text-[#F6E2A5] shrink-0">
-                      Sua sala
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded bg-[#C89B3C]/18 border border-[#C89B3C]/45 text-[#F6E2A5]">
+                        Sua sala
+                      </span>
+                      {hostingRoom?.code !== room.code && (
+                        <button
+                          type="button"
+                          data-testid={`pvp-manage-btn-${room.code}`}
+                          onClick={() => void handleManageOwnOpenRoom(room.code)}
+                          className="arena-clip-chamfer-sm h-7 px-2 bg-[#162044] hover:bg-[#1F2D5C] border border-[#C89B3C]/45 text-[#F6E2A5] text-[10px] font-bold cursor-pointer transition-colors"
+                        >
+                          Gerenciar
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        data-testid={`pvp-close-own-btn-${room.code}`}
+                        disabled={closingRoomCode === room.code}
+                        onClick={() => void handleCloseOwnOpenRoom(room.code)}
+                        className="arena-clip-chamfer-sm h-7 px-2 bg-rose-950/75 hover:bg-rose-900/85 border border-rose-500/50 text-rose-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50"
+                      >
+                        {closingRoomCode === room.code ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : null}
+                        <span>Fechar</span>
+                      </button>
+                    </div>
                   ) : (
                     <button
                       type="button"

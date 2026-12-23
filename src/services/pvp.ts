@@ -26,6 +26,7 @@ export const PVP_ACTIVE_ROOM_STORAGE_KEY = 'amigodex_pvp_active_room';
 export const PVP_PENDING_INVITE_STORAGE_KEY = 'amigodex_pvp_pending_invite';
 export const PVP_TURN_DURATION_SECONDS = 60;
 export const PVP_MAX_CONSECUTIVE_TIMEOUTS = 2;
+export const PVP_OPEN_ROOM_TTL_MS = 15 * 60 * 1000;
 
 export function buildPvpDeckSnapshot(
   deck: Pick<SavedDeck, 'cardIds' | 'accessoryCardId'>,
@@ -314,6 +315,33 @@ function getValidatedRoomCode(rawCode: string): string {
 }
 
 /**
+ * Busca a sala PvP em aberto (`status = 'waiting'`, últimos 15 min) criada pelo usuário autenticado.
+ * Usada para restaurar o gerenciamento após recarregar a página e impedir múltiplas salas abertas.
+ */
+export async function fetchMyWaitingPvpRoom(): Promise<PvpRoomRow | null> {
+  const client = requireSupabaseClient();
+  const hostId = await requireAuthenticatedUserId(client);
+  const cutoffIso = new Date(Date.now() - PVP_OPEN_ROOM_TTL_MS).toISOString();
+
+  const { data, error } = await client
+    .from('pvp_rooms')
+    .select('*')
+    .eq('host_id', hostId)
+    .eq('status', 'waiting')
+    .is('guest_id', null)
+    .gte('created_at', cutoffIso)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Erro ao verificar sala aberta: ${error.message}`);
+  }
+
+  return (data as PvpRoomRow | null) ?? null;
+}
+
+/**
  * Cria uma nova sala PvP com código curto único e seed determinística compartilhada.
  * Partidas PvP sempre concedem 0 moedas e 0 XP.
  */
@@ -326,6 +354,13 @@ export async function createPvpRoom(
   const hostId = await requireAuthenticatedUserId(client);
   const safeHostName = hostName.trim().slice(0, 40) || 'Desafiante';
   const isPublic = options?.isPublic ?? true;
+
+  const existingOpen = await fetchMyWaitingPvpRoom();
+  if (existingOpen) {
+    throw new Error(
+      `Você já tem uma sala aberta (#${existingOpen.code}) aguardando oponente. Gerencie ou feche a sala atual antes de criar outra.`
+    );
+  }
 
   for (let attempt = 0; attempt < MAX_ROOM_CODE_RETRIES; attempt += 1) {
     const code = generateRoomCode();

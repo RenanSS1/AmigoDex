@@ -291,6 +291,15 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
                     <span>ADMIN</span>
                   </span>
                 )}
+                {profile.isTestAccount && (
+                  <span
+                    data-testid="trainer-test-account-badge"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/50 text-[10px] font-bold tracking-wider uppercase text-amber-200 shrink-0"
+                  >
+                    <Wrench className="w-3 h-3 text-amber-300" />
+                    <span>CONTA DE TESTE</span>
+                  </span>
+                )}
               </div>
 
               {supabaseEmail ? (

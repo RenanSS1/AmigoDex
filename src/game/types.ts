@@ -79,6 +79,7 @@ export interface PlayerProfile {
   winsPvp: number;
   creatorChallengeCleared: boolean;
   isAdmin: boolean;
+  isTestAccount: boolean;
   lastDailyPackDate: string | null;
   lastWeeklyCoinPackAt: string | null;
   clearedPveIds: string[];

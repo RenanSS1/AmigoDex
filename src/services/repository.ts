@@ -28,6 +28,7 @@ import type {
   UserCardState,
 } from '../game/types';
 import { isSupabaseConfigured, supabase } from './supabase';
+import { normalizePveRounds, recordPveStageClear } from './pveClears';
 
 const STORAGE_KEY = 'amigodex_palheimmon_t1_v1';
 
@@ -54,6 +55,39 @@ export function canUseDevCheats(
   isProd: boolean = isProdEnvironment()
 ): boolean {
   return !isProd || Boolean(profile.isAdmin);
+}
+
+/**
+ * Sanitizes a card serial number. Test accounts never display or hold an official serial number.
+ */
+export function getEffectiveCardSerialNumber(
+  serialNumber: number | null | undefined,
+  isTestAccount = false
+): number | undefined {
+  if (isTestAccount) return undefined;
+  if (typeof serialNumber !== 'number' || !Number.isFinite(serialNumber) || serialNumber <= 0) {
+    return undefined;
+  }
+  return Math.floor(serialNumber);
+}
+
+/**
+ * Resolves the serial number granted when unlocking the Creator card.
+ * Never falls back to #001 for test accounts or when Supabase explicitly returns null.
+ */
+export function resolveCreatorCardSerial(params: {
+  isTestAccount: boolean;
+  claimedViaSupabase: boolean;
+  rpcSerial: unknown;
+  fallbackSerial: number;
+}): number | undefined {
+  if (params.isTestAccount) {
+    return undefined;
+  }
+  if (params.claimedViaSupabase) {
+    return getEffectiveCardSerialNumber(params.rpcSerial as number | null | undefined, false);
+  }
+  return getEffectiveCardSerialNumber(params.fallbackSerial, false);
 }
 
 export function getEffectiveDevFlags(
@@ -213,6 +247,7 @@ export function createStarterState(): PersistedAppState {
       winsPvp: 0,
       creatorChallengeCleared: false,
       isAdmin: !isProdEnvironment(),
+      isTestAccount: false,
       lastDailyPackDate: null,
       lastWeeklyCoinPackAt: null,
       clearedPveIds: [],
@@ -252,14 +287,29 @@ export function loadLocalState(): PersistedAppState {
         ? [...existingCleared, 'creator_challenge']
         : existingCleared;
 
+    const isTestAccount = Boolean(parsed.profile.isTestAccount);
+    const sanitizedInventory: Record<string, UserCardState> = isTestAccount
+      ? Object.fromEntries(
+          Object.entries(parsed.inventory).map(([cardId, item]) => [
+            cardId,
+            {
+              ...item,
+              serialNumber: getEffectiveCardSerialNumber(item.serialNumber, true),
+            },
+          ])
+        )
+      : parsed.inventory;
+
     const normalizedState = migrateRemovedVariants({
       ...parsed,
+      inventory: sanitizedInventory,
       devFlags: {
         ...DEFAULT_DEV_FLAGS,
         ...(parsed.devFlags ?? {}),
       },
       profile: {
         ...parsed.profile,
+        isTestAccount,
         lastWeeklyCoinPackAt: parsed.profile.lastWeeklyCoinPackAt ?? null,
         clearedPveIds: normalizedCleared,
       },
@@ -509,7 +559,10 @@ export function devUnlockAllCards(
   for (const card of catalog) {
     if (card.isPromo && !includeCreator) continue;
     if (!nextInventory[card.id]) {
-      const serial = card.id === CREATOR_CARD_ID ? nextSerialCounter++ : undefined;
+      const serial =
+        card.id === CREATOR_CARD_ID && !state.profile.isTestAccount
+          ? nextSerialCounter++
+          : undefined;
       nextInventory[card.id] = {
         cardId: card.id,
         copies: 1,
@@ -616,37 +669,50 @@ export async function applyBattleOutcome(
 ): Promise<{
   nextState: PersistedAppState;
   unlockedCreatorSerial?: number;
+  unlockedCreatorCard?: boolean;
   isFirstClear: boolean;
   isTrainingReplay: boolean;
   gainedCoins: number;
   gainedXp: number;
 }> {
   let unlockedCreatorSerial: number | undefined;
+  let unlockedCreatorCard = false;
   const nextInventory = { ...state.inventory };
   let nextSerialCounter = state.localCreatorSerialCounter;
 
   if (params.won && params.mode === 'creator_challenge' && !nextInventory[CREATOR_CARD_ID]) {
-    let serial = nextSerialCounter;
+    let claimedViaSupabase = false;
+    let rpcSerialValue: unknown = undefined;
     if (isSupabaseConfigured && supabase) {
       try {
         const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
         assertNoSupabaseError('auth.getSession (claim_creator_card)', sessionErr);
         if (sessionData.session) {
+          claimedViaSupabase = true;
           const { data: rpcSerial, error } = await supabase.rpc('claim_creator_card', {
             p_card_id: CREATOR_CARD_ID,
           });
           if (error) {
             console.error('[Supabase Sync Error]', 'rpc.claim_creator_card', error);
-          } else if (typeof rpcSerial === 'number') {
-            serial = rpcSerial;
+          } else {
+            rpcSerialValue = rpcSerial;
           }
         }
       } catch (err) {
         console.error('[Supabase Sync Error]', 'claim_creator_card', err);
       }
     }
+    const serial = resolveCreatorCardSerial({
+      isTestAccount: Boolean(state.profile.isTestAccount),
+      claimedViaSupabase,
+      rpcSerial: rpcSerialValue,
+      fallbackSerial: nextSerialCounter,
+    });
+    unlockedCreatorCard = true;
     unlockedCreatorSerial = serial;
-    nextSerialCounter += 1;
+    if (!claimedViaSupabase && serial !== undefined) {
+      nextSerialCounter += 1;
+    }
     nextInventory[CREATOR_CARD_ID] = {
       cardId: CREATOR_CARD_ID,
       copies: 1,
@@ -690,6 +756,7 @@ export async function applyBattleOutcome(
   return {
     nextState,
     unlockedCreatorSerial,
+    unlockedCreatorCard,
     isFirstClear: rewardResolution.isFirstClear,
     isTrainingReplay: rewardResolution.isTrainingReplay,
     gainedCoins: rewardResolution.gainedCoins,
@@ -867,6 +934,7 @@ export interface RemoteProfileRow {
   wins_pvp: number;
   creator_challenge_cleared: boolean;
   is_admin: boolean;
+  is_test_account?: boolean | null;
   has_chosen_starter?: boolean | null;
   last_daily_pack_date?: string | null;
   last_weekly_coin_pack_at?: string | null;
@@ -945,13 +1013,14 @@ export function buildHydratedStateFromRemote(params: {
     devFlags,
   } = params;
 
+  const isTestAccount = Boolean(profileRow?.is_test_account);
   const inventory: Record<string, UserCardState> = {};
   for (const row of userCardsRows ?? []) {
     inventory[row.card_id] = {
       cardId: row.card_id,
       copies: row.copies,
       stage: row.stage as EvolutionStage,
-      serialNumber: row.serial_number ?? undefined,
+      serialNumber: getEffectiveCardSerialNumber(row.serial_number, isTestAccount),
       unlockedAt: row.unlocked_at,
     };
   }
@@ -1074,6 +1143,7 @@ export function buildHydratedStateFromRemote(params: {
       winsPvp: profileRow?.wins_pvp ?? 0,
       creatorChallengeCleared: Boolean(profileRow?.creator_challenge_cleared),
       isAdmin: Boolean(profileRow?.is_admin),
+      isTestAccount,
       hasChosenStarter: resolvedHasChosenStarter,
       lastDailyPackDate: profileRow?.last_daily_pack_date ?? null,
       lastWeeklyCoinPackAt: profileRow?.last_weekly_coin_pack_at ?? null,
@@ -1138,6 +1208,10 @@ let syncQueue: Promise<void> = Promise.resolve();
 
 export function hasPendingSupabaseSync(): boolean {
   return pendingSyncCount > 0;
+}
+
+export function waitForPendingSupabaseSync(): Promise<void> {
+  return syncQueue.catch(() => undefined);
 }
 
 function enqueueSupabaseSync(step: string, task: () => Promise<void>): Promise<void> {
@@ -1467,7 +1541,7 @@ async function syncBattleToSupabase(
     mode: params.mode,
     opponent_id: params.opponentId,
     won: params.won,
-    turns: params.turns,
+    turns: normalizePveRounds(params.turns),
   });
   assertNoSupabaseError('syncBattle.battles.insert', insertBattleErr);
 
@@ -1484,6 +1558,10 @@ async function syncBattleToSupabase(
     })
     .eq('id', uid);
   assertNoSupabaseError('syncBattle.profiles.update', updateProfileErr);
+
+  if (params.won && params.mode !== 'pvp' && !state.profile.isTestAccount) {
+    await recordPveStageClear(params.opponentId, normalizePveRounds(params.turns));
+  }
 }
 
 async function syncAdminCardToSupabase(card: CardDefinition) {

@@ -32,6 +32,10 @@ Organizado em blocos compactos mobile-first:
 
 ### Aba `PvE`
 Preservada integralmente com todas as fases (`OPPONENT_PRESETS`), recompensas *First Clear* / Modo Treino e o **Desafio do Criador** (`creator_challenge`) com selo `Promo #XXX`.
+- **Clears Coletivos por Fase (Opção 3 — `src/components/PveStageClearsBar.tsx`):**
+  - Mantém o layout atual dos cards intacto e adiciona apenas uma micro-linha discreta logo acima do botão de batalha: `1º: <Nome> (Xr)` (autor do primeiro clear em ordem cronológica) + contador de clears (ex.: `3 clears`) e chevron de expansão (`aria-expanded`).
+  - Ao expandir/tocar, exibe um painel compacto e rolável listando quem já concluiu a fase em ordem cronológica (`cleared_at ASC`), com selo dourado `1º`, destaque `(Você)` no usuário logado, melhor marca de rounds (`Xr`) e tempo relativo em pt-BR.
+  - Em fases sem conclusões, exibe apenas uma linha discreta `Sem clears ainda` sem inflar a altura no mobile (`393×852`).
 
 ## Regras de Combate & Economia (Intactas)
 - `src/game/arenaEngine.ts` inalterado.
@@ -51,12 +55,27 @@ Preservada integralmente com todas as fases (`OPPONENT_PRESETS`), recompensas *F
   - Todos os timers, estados de revanche e balões são limpos automaticamente ao sair da partida, iniciar revanche ou desmontar o componente.
 
 ## Supabase (`supabase/schema.sql`)
+- Coluna `is_test_account boolean not null default false` em `public.profiles` (migração idempotente com índice parcial `idx_profiles_is_test_account`), protegida pelo trigger `prevent_is_admin_escalation()` (somente `service_role` ou SQL direto no painel).
+- **Exclusão sistêmica de contas de teste** (iniciando por `sann labs`):
+  - **Cartas numeradas (`renan_sousa_criador_mitica` e futuras):** trigger `trg_enforce_test_account_no_serial` força `serial_number = NULL` em `public.user_cards` para contas de teste; índice único parcial `idx_user_cards_card_serial_unique` garante unicidade apenas para seriais oficiais (`WHERE serial_number IS NOT NULL`); `claim_creator_card()` não consome sequence nem atribui número para `is_test_account = true` e usa `pg_advisory_xact_lock` para contas reais; `get_numbered_card_series_summary()` contabiliza apenas claims oficiais.
+  - **Hub PvP:** `get_pvp_ranking()`, `get_open_pvp_rooms()` e `get_recent_pvp_matches()` excluem contas/partidas envolvendo `is_test_account = true`.
+  - **Clears coletivos PvE:** `record_pve_stage_clear()` ignora gravações de `is_test_account = true`; backfill e `get_pve_stage_clears_summary()` filtram apenas `p.is_test_account = false`.
 - Coluna `is_public boolean not null default true` em `public.pvp_rooms` (migração idempotente com `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`) + índice `idx_pvp_rooms_open_public`.
+- Tabela `public.pve_stage_clears` (1 linha por `stage_id` + `user_id`, com `rounds >= 1`, `cleared_at timestamptz default now()`, índices `idx_pve_stage_clears_stage_cleared_at` e `idx_pve_stage_clears_cleared_at`, RLS habilitado e backfill idempotente a partir de vitórias PvE em `public.battles`, excluindo contas de teste).
 - RPCs `SECURITY DEFINER` com `set search_path = public`:
+  - `public.claim_creator_card(p_card_id text default 'renan_sousa_criador_mitica')`
+  - `public.get_numbered_card_series_summary(p_card_id text default 'renan_sousa_criador_mitica')`
   - `public.get_pvp_ranking()`
   - `public.get_open_pvp_rooms()`
   - `public.get_recent_pvp_matches(limit_count int default 8)`
+  - `public.record_pve_stage_clear(p_stage_id text, p_rounds int)` — registra/atualiza o clear do usuário autenticado preservando o `cleared_at` original do primeiro clear e mantendo o menor `rounds` (`LEAST`).
+  - `public.get_pve_stage_clears_summary()` — retorna apenas campos públicos seguros (`stage_id`, `user_id`, `display_name`, `rounds`, `cleared_at`) ordenados cronologicamente, sem expor e-mail nem colunas sensíveis de `profiles`.
 - Permissões explícitas `GRANT EXECUTE ... TO authenticated;` (com `REVOKE ALL ... FROM public;`).
+
+## Serviço de Clears PvE (`src/services/pveClears.ts`)
+- Helpers puros e tipados: `normalizePveRounds()`, `mapPveStageClearRows()`, `groupPveStageClearsByStage()`, `mergeLocalPveStageClear()`, `formatPveClearCountLabel()`, `formatPveRoundsCompact()`, `formatPveRoundsLabel()`.
+- Wrappers de RPC: `recordPveStageClear(stageId, rounds)` e `fetchPveStageClearsSummary()`.
+- Integrado em `src/services/repository.ts` dentro de `syncBattleToSupabase()` (apenas vitórias em modos PvE/`raid`/`creator_challenge`, preservando integralmente `cleared_pve_ids` e `battles`). Expõe `waitForPendingSupabaseSync()` para atualizar a UI após o fim do duelo.
 
 ## Serviço PvP (`src/services/pvp.ts`)
 - `createPvpRoom(deckSnapshot, hostName, { isPublic })` com padrão `isPublic = true`.

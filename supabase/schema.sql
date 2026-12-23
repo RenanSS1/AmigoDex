@@ -16,6 +16,7 @@ create table if not exists public.profiles (
   wins_pvp integer not null default 0,
   creator_challenge_cleared boolean not null default false,
   is_admin boolean not null default false,
+  is_test_account boolean not null default false,
   has_chosen_starter boolean not null default false,
   last_daily_pack_date text,
   last_weekly_coin_pack_at timestamptz,
@@ -32,7 +33,12 @@ alter table public.profiles add column if not exists last_weekly_coin_pack_at ti
 alter table public.profiles add column if not exists packs_opened_count integer not null default 0;
 alter table public.profiles add column if not exists packs_since_rare integer not null default 0;
 alter table public.profiles add column if not exists cleared_pve_ids text[] not null default '{}';
+alter table public.profiles add column if not exists is_test_account boolean not null default false;
 alter table public.profiles drop column if exists is_whitelisted;
+
+create index if not exists idx_profiles_is_test_account
+  on public.profiles (is_test_account)
+  where is_test_account = true;
 
 -- 2. Temporadas / Coleções
 create table if not exists public.seasons (
@@ -224,6 +230,38 @@ begin
   end if;
 end;
 $$;
+
+-- 7c. Registro coletivo de conclusões PvE por fase (1 linha por usuário/fase)
+create table if not exists public.pve_stage_clears (
+  id uuid primary key default gen_random_uuid(),
+  stage_id text not null,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  rounds integer not null check (rounds >= 1),
+  cleared_at timestamptz not null default now(),
+  unique (stage_id, user_id)
+);
+
+create index if not exists idx_pve_stage_clears_stage_cleared_at
+  on public.pve_stage_clears (stage_id, cleared_at asc);
+
+create index if not exists idx_pve_stage_clears_cleared_at
+  on public.pve_stage_clears (cleared_at asc);
+
+-- Backfill idempotente de vitórias PvE já registradas em public.battles (exclui contas de teste)
+insert into public.pve_stage_clears (stage_id, user_id, rounds, cleared_at)
+select
+  b.opponent_id as stage_id,
+  b.player_id as user_id,
+  greatest(1, min(b.turns)) as rounds,
+  min(b.created_at) as cleared_at
+from public.battles b
+inner join public.profiles p on p.id = b.player_id
+where b.won = true
+  and b.mode in ('pve', 'raid', 'creator_challenge')
+  and nullif(trim(b.opponent_id), '') is not null
+  and p.is_test_account = false
+group by b.opponent_id, b.player_id
+on conflict (stage_id, user_id) do nothing;
 
 -- 8. Seed da Temporada 1
 insert into public.seasons (id, name, is_active)
@@ -420,7 +458,7 @@ on conflict (id) do nothing;
 
 -- 10. Trigger: cria perfil automaticamente após Google Login (acesso aberto)
 create or replace function public.handle_new_user()
-returns trigger language plpgsql security definer as $$
+returns trigger language plpgsql security definer set search_path = public as $$
 begin
   insert into public.profiles (id, display_name, avatar_url)
   values (
@@ -438,16 +476,17 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_user();
 
--- 11. Trigger de segurança: impede usuário comum de alterar is_admin
+-- 11. Triggers de segurança: protege is_admin / is_test_account e impede serial oficial em contas de teste
 create or replace function public.prevent_is_admin_escalation()
-returns trigger language plpgsql as $$
+returns trigger language plpgsql set search_path = public as $$
 begin
-  if new.is_admin is distinct from old.is_admin then
+  if new.is_admin is distinct from old.is_admin
+     or new.is_test_account is distinct from old.is_test_account then
     if coalesce(current_setting('request.jwt.claim.role', true), '') = 'service_role'
        or auth.uid() is null then
       return new;
     end if;
-    raise exception 'Apenas service_role ou SQL direto no painel pode alterar is_admin.';
+    raise exception 'Apenas service_role ou SQL direto no painel pode alterar is_admin ou is_test_account.';
   end if;
   return new;
 end;
@@ -458,41 +497,238 @@ create trigger trg_prevent_is_admin_escalation
   before update on public.profiles
   for each row execute procedure public.prevent_is_admin_escalation();
 
--- 12. RPC: Conceder a Carta Mítica Exclusiva do Criador com número de série (#001, #002...)
+create or replace function public.enforce_test_account_no_serial()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if new.serial_number is not null and exists (
+    select 1
+    from public.profiles p
+    where p.id = new.user_id
+      and p.is_test_account = true
+  ) then
+    new.serial_number := null;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_enforce_test_account_no_serial on public.user_cards;
+create trigger trg_enforce_test_account_no_serial
+  before insert or update of user_id, serial_number on public.user_cards
+  for each row execute procedure public.enforce_test_account_no_serial();
+
+-- 11b. Saneamento idempotente de contas de teste e reenumeração oficial da Carta do Criador
+update public.profiles p
+set is_test_account = true
+where regexp_replace(lower(trim(p.display_name)), '\s+', ' ', 'g') = 'sann labs'
+   or exists (
+     select 1
+     from auth.users u
+     where u.id = p.id
+       and regexp_replace(
+             lower(trim(coalesce(u.raw_user_meta_data->>'full_name', ''))),
+             '\s+',
+             ' ',
+             'g'
+           ) = 'sann labs'
+   );
+
+do $$
+declare
+  v_card_id constant text := 'renan_sousa_criador_mitica';
+  v_needs_renumber boolean := false;
+  v_offset integer := 0;
+  v_max_serial integer := 0;
+begin
+  perform pg_advisory_xact_lock(hashtext('claim_numbered_card:' || v_card_id));
+
+  -- Remove qualquer serial_number atribuído a contas de teste
+  update public.user_cards uc
+  set serial_number = null
+  from public.profiles p
+  where uc.user_id = p.id
+    and p.is_test_account = true
+    and uc.serial_number is not null;
+
+  -- Remove clears coletivos PvE registrados por contas de teste
+  delete from public.pve_stage_clears c
+  using public.profiles p
+  where c.user_id = p.id
+    and p.is_test_account = true;
+
+  -- Verifica se a série oficial precisa de reenumeração sequencial (1, 2, 3...)
+  select exists (
+    select 1
+    from (
+      select
+        uc.serial_number,
+        row_number() over (order by uc.serial_number asc, uc.unlocked_at asc, uc.id asc)::integer as target_serial
+      from public.user_cards uc
+      inner join public.profiles p on p.id = uc.user_id
+      where uc.card_id = v_card_id
+        and p.is_test_account = false
+        and uc.serial_number is not null
+    ) s
+    where s.serial_number <> s.target_serial
+  ) into v_needs_renumber;
+
+  if v_needs_renumber then
+    select coalesce(max(uc.serial_number), 0) + 1000000
+    into v_offset
+    from public.user_cards uc
+    where uc.card_id = v_card_id
+      and uc.serial_number is not null;
+
+    -- Fase 1: desloca seriais oficiais para faixa temporária (evita conflito de UNIQUE)
+    with ranked as (
+      select
+        uc.id,
+        row_number() over (order by uc.serial_number asc, uc.unlocked_at asc, uc.id asc)::integer as target_serial
+      from public.user_cards uc
+      inner join public.profiles p on p.id = uc.user_id
+      where uc.card_id = v_card_id
+        and p.is_test_account = false
+        and uc.serial_number is not null
+    )
+    update public.user_cards uc
+    set serial_number = v_offset + r.target_serial
+    from ranked r
+    where uc.id = r.id;
+
+    -- Fase 2: aplica numeração oficial definitiva (1, 2, 3...)
+    update public.user_cards uc
+    set serial_number = uc.serial_number - v_offset
+    where uc.card_id = v_card_id
+      and uc.serial_number >= v_offset;
+  end if;
+
+  -- Ressincroniza a sequence oficial com o maior serial válido restante
+  select coalesce(max(uc.serial_number), 0)
+  into v_max_serial
+  from public.user_cards uc
+  inner join public.profiles p on p.id = uc.user_id
+  where uc.card_id = v_card_id
+    and p.is_test_account = false
+    and uc.serial_number is not null;
+
+  if v_max_serial > 0 then
+    perform setval('public.creator_card_serial_seq', v_max_serial, true);
+  else
+    perform setval('public.creator_card_serial_seq', 1, false);
+  end if;
+end;
+$$;
+
+-- Índice único parcial: impede duplicidade de serial oficial por carta permitindo NULL para contas de teste
+create unique index if not exists idx_user_cards_card_serial_unique
+  on public.user_cards (card_id, serial_number)
+  where serial_number is not null;
+
+-- 12. RPC: Conceder a Carta Mítica Exclusiva do Criador (ou futura carta numerada) sem consumir número para contas de teste
 create or replace function public.claim_creator_card(p_card_id text default 'renan_sousa_criador_mitica')
-returns integer language plpgsql security definer as $$
+returns integer language plpgsql security definer set search_path = public as $$
 declare
   v_uid uuid := auth.uid();
+  v_card_id text := coalesce(nullif(trim(p_card_id), ''), 'renan_sousa_criador_mitica');
+  v_is_test boolean := false;
   v_serial integer;
+  v_max_serial integer := 0;
 begin
   if v_uid is null then
     raise exception 'Usuário não autenticado';
   end if;
 
-  select serial_number into v_serial
-  from public.user_cards
-  where user_id = v_uid and card_id = p_card_id;
+  select coalesce(p.is_test_account, false)
+  into v_is_test
+  from public.profiles p
+  where p.id = v_uid;
+
+  if coalesce(v_is_test, false) then
+    insert into public.user_cards (user_id, card_id, copies, stage, serial_number)
+    values (v_uid, v_card_id, 1, 1, null)
+    on conflict (user_id, card_id) do update set
+      serial_number = null;
+
+    if v_card_id = 'renan_sousa_criador_mitica' then
+      update public.profiles
+      set creator_challenge_cleared = true
+      where id = v_uid;
+    end if;
+
+    return null;
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('claim_numbered_card:' || v_card_id));
+
+  select uc.serial_number into v_serial
+  from public.user_cards uc
+  where uc.user_id = v_uid
+    and uc.card_id = v_card_id;
 
   if v_serial is not null then
+    if v_card_id = 'renan_sousa_criador_mitica' then
+      update public.profiles
+      set creator_challenge_cleared = true
+      where id = v_uid;
+    end if;
     return v_serial;
   end if;
 
-  v_serial := nextval('public.creator_card_serial_seq');
+  select coalesce(max(uc.serial_number), 0)
+  into v_max_serial
+  from public.user_cards uc
+  inner join public.profiles p on p.id = uc.user_id
+  where uc.card_id = v_card_id
+    and p.is_test_account = false
+    and uc.serial_number is not null;
+
+  if v_card_id = 'renan_sousa_criador_mitica' then
+    perform setval('public.creator_card_serial_seq', v_max_serial + 1, false);
+    v_serial := nextval('public.creator_card_serial_seq');
+  else
+    v_serial := v_max_serial + 1;
+  end if;
 
   insert into public.user_cards (user_id, card_id, copies, stage, serial_number)
-  values (v_uid, p_card_id, 1, 1, v_serial)
+  values (v_uid, v_card_id, 1, 1, v_serial)
   on conflict (user_id, card_id) do update set
     serial_number = coalesce(public.user_cards.serial_number, excluded.serial_number);
 
-  update public.profiles
-  set creator_challenge_cleared = true
-  where id = v_uid;
+  if v_card_id = 'renan_sousa_criador_mitica' then
+    update public.profiles
+    set creator_challenge_cleared = true
+    where id = v_uid;
+  end if;
 
   return v_serial;
 end;
 $$;
 
--- 12b. RPCs do Hub PvP (Ranking, Últimos Duelos e Salas Abertas)
+create or replace function public.get_numbered_card_series_summary(
+  p_card_id text default 'renan_sousa_criador_mitica'
+)
+returns table (
+  card_id text,
+  claimed_count integer,
+  highest_serial integer
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    coalesce(nullif(trim(p_card_id), ''), 'renan_sousa_criador_mitica') as card_id,
+    count(uc.id)::integer as claimed_count,
+    coalesce(max(uc.serial_number), 0)::integer as highest_serial
+  from public.user_cards uc
+  inner join public.profiles p on p.id = uc.user_id
+  where uc.card_id = coalesce(nullif(trim(p_card_id), ''), 'renan_sousa_criador_mitica')
+    and p.is_test_account = false
+    and uc.serial_number is not null;
+$$;
+
+-- 12b. RPCs do Hub PvP (Ranking, Últimos Duelos e Salas Abertas — excluem contas de teste)
 create or replace function public.get_pvp_ranking()
 returns table (
   id uuid,
@@ -513,16 +749,23 @@ as $$
     p.level,
     p.wins_pvp
   from public.profiles p
-  where p.wins_pvp > 0
-     or exists (
-       select 1
-       from public.pvp_rooms r
-       where (
-         r.status = 'finished'
-         or (r.status = 'abandoned' and r.guest_id is not null and r.winner_id is not null)
-       )
-         and (r.host_id = p.id or r.guest_id = p.id)
-     )
+  where p.is_test_account = false
+    and (
+      p.wins_pvp > 0
+      or exists (
+        select 1
+        from public.pvp_rooms r
+        left join public.profiles hp on hp.id = r.host_id
+        left join public.profiles gp on gp.id = r.guest_id
+        where (
+          r.status = 'finished'
+          or (r.status = 'abandoned' and r.guest_id is not null and r.winner_id is not null)
+        )
+          and (r.host_id = p.id or r.guest_id = p.id)
+          and coalesce(hp.is_test_account, false) = false
+          and coalesce(gp.is_test_account, false) = false
+      )
+    )
   order by p.wins_pvp desc, p.level desc, p.display_name asc;
 $$;
 
@@ -561,6 +804,8 @@ as $$
     and r.winner_id is not null
     and r.guest_id is not null
     and (r.winner_id = r.host_id or r.winner_id = r.guest_id)
+    and coalesce(hp.is_test_account, false) = false
+    and coalesce(gp.is_test_account, false) = false
   order by r.updated_at desc
   limit greatest(1, least(coalesce(limit_count, 8), 50));
 $$;
@@ -588,8 +833,77 @@ as $$
     and r.is_public = true
     and r.guest_id is null
     and r.created_at >= now() - interval '15 minutes'
+    and coalesce(hp.is_test_account, false) = false
   order by r.created_at desc
   limit 20;
+$$;
+
+-- 12c. RPCs de Clears Coletivos PvE (excluem contas de teste)
+create or replace function public.record_pve_stage_clear(
+  p_stage_id text,
+  p_rounds int
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_stage_id text := nullif(trim(p_stage_id), '');
+  v_is_test boolean := false;
+begin
+  if v_uid is null then
+    raise exception 'Usuário não autenticado';
+  end if;
+
+  if v_stage_id is null then
+    raise exception 'stage_id inválido';
+  end if;
+
+  if p_rounds is null or p_rounds < 1 then
+    raise exception 'rounds deve ser inteiro positivo';
+  end if;
+
+  select coalesce(p.is_test_account, false)
+  into v_is_test
+  from public.profiles p
+  where p.id = v_uid;
+
+  if coalesce(v_is_test, false) then
+    return;
+  end if;
+
+  insert into public.pve_stage_clears (stage_id, user_id, rounds, cleared_at)
+  values (v_stage_id, v_uid, p_rounds, now())
+  on conflict (stage_id, user_id) do update set
+    rounds = least(public.pve_stage_clears.rounds, excluded.rounds);
+end;
+$$;
+
+create or replace function public.get_pve_stage_clears_summary()
+returns table (
+  stage_id text,
+  user_id uuid,
+  display_name text,
+  rounds integer,
+  cleared_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    c.stage_id,
+    c.user_id,
+    coalesce(nullif(trim(p.display_name), ''), 'Desafiante') as display_name,
+    c.rounds,
+    c.cleared_at
+  from public.pve_stage_clears c
+  inner join public.profiles p on p.id = c.user_id
+  where p.is_test_account = false
+  order by c.stage_id asc, c.cleared_at asc, c.id asc;
 $$;
 
 -- 13. Row Level Security (RLS)
@@ -601,6 +915,7 @@ alter table public.pack_openings enable row level security;
 alter table public.battles enable row level security;
 alter table public.pvp_rooms enable row level security;
 alter table public.pvp_room_actions enable row level security;
+alter table public.pve_stage_clears enable row level security;
 
 -- profiles
 drop policy if exists "Perfis visíveis para autenticados" on public.profiles;
@@ -717,13 +1032,18 @@ create policy "Inserir ações da sala PvP" on public.pvp_room_actions
     )
   );
 
+-- pve_stage_clears (leitura coletiva e gravação ocorrem via RPCs SECURITY DEFINER)
+drop policy if exists "Ver próprios clears PvE" on public.pve_stage_clears;
+create policy "Ver próprios clears PvE" on public.pve_stage_clears
+  for select using (auth.uid() = user_id);
+
 -- 14. Permissões (GRANTs)
 grant usage on schema public to anon, authenticated;
 
 -- Leitura pública do catálogo
 grant select on table public.seasons, public.cards to anon, authenticated;
 
--- Perfis (RLS garante que só altera o próprio perfil; trigger bloqueia is_admin)
+-- Perfis (RLS garante que só altera o próprio perfil; trigger bloqueia is_admin e is_test_account)
 grant select, insert, update on table public.profiles to authenticated;
 
 -- Gerenciamento de cartas (RLS garante que só is_admin = true escreve)
@@ -735,9 +1055,12 @@ grant select, insert, update, delete on table public.decks to authenticated;
 grant select, insert on table public.pack_openings to authenticated;
 grant select, insert on table public.battles to authenticated;
 
--- Sequence e RPC da Carta Mítica do Criador
+-- Sequence e RPCs de Cartas Numeradas / Criador
 grant usage, select on sequence public.creator_card_serial_seq to authenticated;
+revoke all on function public.claim_creator_card(text) from public;
+revoke all on function public.get_numbered_card_series_summary(text) from public;
 grant execute on function public.claim_creator_card(text) to authenticated;
+grant execute on function public.get_numbered_card_series_summary(text) to authenticated;
 
 -- Salas PvP e ações (RLS restringe criação/atualização/participação)
 grant select, insert, update on table public.pvp_rooms to authenticated;
@@ -752,3 +1075,12 @@ revoke all on function public.get_open_pvp_rooms() from public;
 grant execute on function public.get_pvp_ranking() to authenticated;
 grant execute on function public.get_recent_pvp_matches(int) to authenticated;
 grant execute on function public.get_open_pvp_rooms() to authenticated;
+
+-- Clears coletivos PvE (RPCs restritas a usuários autenticados)
+grant select on table public.pve_stage_clears to authenticated;
+
+revoke all on function public.record_pve_stage_clear(text, int) from public;
+revoke all on function public.get_pve_stage_clears_summary() from public;
+
+grant execute on function public.record_pve_stage_clear(text, int) to authenticated;
+grant execute on function public.get_pve_stage_clears_summary() to authenticated;

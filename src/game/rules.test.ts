@@ -18,12 +18,16 @@ import {
 } from './evolution';
 import { generateBoosterPack, getPackEligiblePool } from './packs';
 import {
+  applyBattleOutcome,
   applyPackOpening,
   buildHydratedStateFromRemote,
   chooseStarterCard,
   createStarterState,
   deleteSavedDeck,
+  devUnlockAllCards,
+  getEffectiveCardSerialNumber,
   migrateRemovedVariants,
+  resolveCreatorCardSerial,
   saveDeck,
   selectActiveDeck,
   type PersistedAppState,
@@ -129,6 +133,15 @@ import {
   type PvpActionRow,
   type PvpRoomRow,
 } from '../services/pvp';
+import {
+  formatPveClearCountLabel,
+  formatPveRoundsCompact,
+  formatPveRoundsLabel,
+  groupPveStageClearsByStage,
+  mapPveStageClearRows,
+  mergeLocalPveStageClear,
+  normalizePveRounds,
+} from '../services/pveClears';
 import type { CardDefinition, PlayerProfile } from './types';
 
 function makeTestProfile(overrides: Partial<PlayerProfile> = {}): PlayerProfile {
@@ -142,6 +155,7 @@ function makeTestProfile(overrides: Partial<PlayerProfile> = {}): PlayerProfile 
     winsPvp: 0,
     creatorChallengeCleared: false,
     isAdmin: false,
+    isTestAccount: false,
     lastDailyPackDate: null,
     lastWeeklyCoinPackAt: null,
     clearedPveIds: [],
@@ -3810,4 +3824,324 @@ test('PvP Emotes & Rematch helpers: 4 reactions, 3s cooldown, and rematch state 
   assert.equal(reducePvpRematchState('waiting_opponent', 'remote_declined'), 'declined');
   assert.equal(reducePvpRematchState('starting', 'remote_declined'), 'starting');
   assert.equal(reducePvpRematchState('declined', 'reset'), 'idle');
+});
+
+test('PvE stage clears helpers: normalization, row mapping, chronological 1st clear, deduplication, and optimistic merge', () => {
+  // normalizePveRounds
+  assert.equal(normalizePveRounds(0), 1);
+  assert.equal(normalizePveRounds(-4), 1);
+  assert.equal(normalizePveRounds(Number.NaN), 1);
+  assert.equal(normalizePveRounds(3.9), 3);
+  assert.equal(normalizePveRounds(7), 7);
+
+  // format helpers
+  assert.equal(formatPveClearCountLabel(0), '0 clears');
+  assert.equal(formatPveClearCountLabel(1), '1 clear');
+  assert.equal(formatPveClearCountLabel(4), '4 clears');
+  assert.equal(formatPveRoundsCompact(0), '1r');
+  assert.equal(formatPveRoundsCompact(5), '5r');
+  assert.equal(formatPveRoundsLabel(1), '1 round');
+  assert.equal(formatPveRoundsLabel(6), '6 rounds');
+
+  // mapPveStageClearRows
+  const mapped = mapPveStageClearRows([
+    {
+      stage_id: 'pve_lobby_lol',
+      user_id: 'u2',
+      display_name: '  Yago  ',
+      rounds: 4,
+      cleared_at: '2026-12-23T12:00:00.000Z',
+    },
+    {
+      stage_id: 'pve_lobby_lol',
+      user_id: 'u1',
+      display_name: '   ',
+      rounds: 0,
+      cleared_at: '2026-12-23T10:00:00.000Z',
+    },
+    // Malformed rows ignored
+    { stage_id: '', user_id: 'u3', display_name: 'X', rounds: 2, cleared_at: '2026-12-23T11:00:00.000Z' },
+    { stage_id: 'pve_lobby_lol', user_id: '', display_name: 'X', rounds: 2, cleared_at: '2026-12-23T11:00:00.000Z' },
+    { stage_id: 'pve_lobby_lol', user_id: 'u4', display_name: 'X', rounds: 2, cleared_at: '' },
+    null,
+  ]);
+  assert.deepEqual(mapped, [
+    {
+      stageId: 'pve_lobby_lol',
+      userId: 'u2',
+      displayName: 'Yago',
+      rounds: 4,
+      clearedAt: '2026-12-23T12:00:00.000Z',
+    },
+    {
+      stageId: 'pve_lobby_lol',
+      userId: 'u1',
+      displayName: 'Desafiante',
+      rounds: 1,
+      clearedAt: '2026-12-23T10:00:00.000Z',
+    },
+  ]);
+
+  // groupPveStageClearsByStage: chronological 1st clear wins even if a later player had fewer rounds
+  const grouped = groupPveStageClearsByStage([
+    {
+      stageId: 'pve_farmadores',
+      userId: 'u2',
+      displayName: 'Fast Player',
+      rounds: 2,
+      clearedAt: '2026-12-23T15:00:00.000Z',
+    },
+    {
+      stageId: 'pve_farmadores',
+      userId: 'u1',
+      displayName: 'First Player',
+      rounds: 7,
+      clearedAt: '2026-12-23T09:00:00.000Z',
+    },
+    // Duplicate entry for u1: later timestamp, better rounds -> keep earliest clearedAt and lowest rounds
+    {
+      stageId: 'pve_farmadores',
+      userId: 'u1',
+      displayName: 'First Player',
+      rounds: 4,
+      clearedAt: '2026-12-23T18:00:00.000Z',
+    },
+  ]);
+
+  assert.equal(grouped.pve_farmadores.totalClears, 2);
+  assert.deepEqual(grouped.pve_farmadores.firstClear, {
+    stageId: 'pve_farmadores',
+    userId: 'u1',
+    displayName: 'First Player',
+    rounds: 4,
+    clearedAt: '2026-12-23T09:00:00.000Z',
+  });
+  assert.deepEqual(
+    grouped.pve_farmadores.clears.map((c) => c.userId),
+    ['u1', 'u2']
+  );
+
+  // mergeLocalPveStageClear: first clear on empty stage
+  const afterFirst = mergeLocalPveStageClear({}, {
+    stageId: 'creator_challenge',
+    userId: 'u1',
+    displayName: 'Renan',
+    rounds: 8,
+    clearedAt: '2026-12-23T10:00:00.000Z',
+  });
+  assert.equal(afterFirst.creator_challenge.totalClears, 1);
+  assert.equal(afterFirst.creator_challenge.firstClear?.displayName, 'Renan');
+  assert.equal(afterFirst.creator_challenge.firstClear?.rounds, 8);
+
+  // Second player clears faster later -> 1st clear stays Renan
+  const afterSecond = mergeLocalPveStageClear(afterFirst, {
+    stageId: 'creator_challenge',
+    userId: 'u2',
+    displayName: 'Victor',
+    rounds: 5,
+    clearedAt: '2026-12-23T11:00:00.000Z',
+  });
+  assert.equal(afterSecond.creator_challenge.totalClears, 2);
+  assert.equal(afterSecond.creator_challenge.firstClear?.userId, 'u1');
+
+  // Replay by u1 with worse rounds -> keeps 8r and original clearedAt
+  const afterWorseReplay = mergeLocalPveStageClear(afterSecond, {
+    stageId: 'creator_challenge',
+    userId: 'u1',
+    displayName: 'Renan',
+    rounds: 12,
+    clearedAt: '2026-12-23T12:00:00.000Z',
+  });
+  assert.equal(afterWorseReplay.creator_challenge.firstClear?.rounds, 8);
+  assert.equal(
+    afterWorseReplay.creator_challenge.firstClear?.clearedAt,
+    '2026-12-23T10:00:00.000Z'
+  );
+
+  // Replay by u1 with better rounds -> updates rounds to 3r while preserving original clearedAt
+  const afterBetterReplay = mergeLocalPveStageClear(afterWorseReplay, {
+    stageId: 'creator_challenge',
+    userId: 'u1',
+    displayName: 'Renan',
+    rounds: 3,
+    clearedAt: '2026-12-23T14:00:00.000Z',
+  });
+  assert.equal(afterBetterReplay.creator_challenge.totalClears, 2);
+  assert.equal(afterBetterReplay.creator_challenge.firstClear?.rounds, 3);
+  assert.equal(
+    afterBetterReplay.creator_challenge.firstClear?.clearedAt,
+    '2026-12-23T10:00:00.000Z'
+  );
+});
+
+test('Test accounts (is_test_account): hydration, serial sanitization, Creator claim, and devUnlockAllCards', async () => {
+  // getEffectiveCardSerialNumber
+  assert.equal(getEffectiveCardSerialNumber(1, false), 1);
+  assert.equal(getEffectiveCardSerialNumber(2.9, false), 2);
+  assert.equal(getEffectiveCardSerialNumber(1, true), undefined);
+  assert.equal(getEffectiveCardSerialNumber(null, false), undefined);
+  assert.equal(getEffectiveCardSerialNumber(0, false), undefined);
+  assert.equal(getEffectiveCardSerialNumber(-3, false), undefined);
+  assert.equal(getEffectiveCardSerialNumber(Number.NaN, false), undefined);
+
+  // resolveCreatorCardSerial
+  assert.equal(
+    resolveCreatorCardSerial({
+      isTestAccount: false,
+      claimedViaSupabase: true,
+      rpcSerial: 1,
+      fallbackSerial: 9,
+    }),
+    1
+  );
+  assert.equal(
+    resolveCreatorCardSerial({
+      isTestAccount: false,
+      claimedViaSupabase: true,
+      rpcSerial: null,
+      fallbackSerial: 1,
+    }),
+    undefined
+  );
+  assert.equal(
+    resolveCreatorCardSerial({
+      isTestAccount: true,
+      claimedViaSupabase: true,
+      rpcSerial: 1,
+      fallbackSerial: 1,
+    }),
+    undefined
+  );
+  assert.equal(
+    resolveCreatorCardSerial({
+      isTestAccount: true,
+      claimedViaSupabase: false,
+      rpcSerial: undefined,
+      fallbackSerial: 1,
+    }),
+    undefined
+  );
+  assert.equal(
+    resolveCreatorCardSerial({
+      isTestAccount: false,
+      claimedViaSupabase: false,
+      rpcSerial: undefined,
+      fallbackSerial: 3,
+    }),
+    3
+  );
+
+  // buildHydratedStateFromRemote strips serial_number for test accounts
+  const hydratedTest = buildHydratedStateFromRemote({
+    userId: 'test-uuid',
+    displayNameFallback: 'Lab',
+    profileRow: {
+      id: 'test-uuid',
+      display_name: 'sann labs',
+      level: 1,
+      xp: 0,
+      coins: 100,
+      wins_pve: 1,
+      wins_pvp: 0,
+      creator_challenge_cleared: true,
+      is_admin: true,
+      is_test_account: true,
+    },
+    userCardsRows: [
+      {
+        card_id: CREATOR_CARD_ID,
+        copies: 1,
+        stage: 1,
+        serial_number: 1,
+        unlocked_at: '2026-12-20T10:00:00.000Z',
+      },
+    ],
+    deckRows: [],
+    remoteCards: [],
+  });
+  assert.equal(hydratedTest.profile.isTestAccount, true);
+  assert.equal(hydratedTest.inventory[CREATOR_CARD_ID]?.serialNumber, undefined);
+
+  // buildHydratedStateFromRemote preserves serial_number for real accounts (false or omitted)
+  const hydratedRealFalse = buildHydratedStateFromRemote({
+    userId: 'real-uuid-1',
+    displayNameFallback: 'Jogador',
+    profileRow: {
+      id: 'real-uuid-1',
+      display_name: 'Jogador Real',
+      level: 2,
+      xp: 150,
+      coins: 120,
+      wins_pve: 2,
+      wins_pvp: 1,
+      creator_challenge_cleared: true,
+      is_admin: false,
+      is_test_account: false,
+    },
+    userCardsRows: [
+      {
+        card_id: CREATOR_CARD_ID,
+        copies: 1,
+        stage: 1,
+        serial_number: 1,
+        unlocked_at: '2026-12-21T10:00:00.000Z',
+      },
+    ],
+    deckRows: [],
+    remoteCards: [],
+  });
+  assert.equal(hydratedRealFalse.profile.isTestAccount, false);
+  assert.equal(hydratedRealFalse.inventory[CREATOR_CARD_ID]?.serialNumber, 1);
+
+  const hydratedRealOmitted = buildHydratedStateFromRemote({
+    userId: 'real-uuid-2',
+    displayNameFallback: 'Jogador 2',
+    profileRow: {
+      id: 'real-uuid-2',
+      display_name: 'Jogador Real 2',
+      level: 1,
+      xp: 0,
+      coins: 100,
+      wins_pve: 1,
+      wins_pvp: 0,
+      creator_challenge_cleared: true,
+      is_admin: false,
+    },
+    userCardsRows: [
+      {
+        card_id: CREATOR_CARD_ID,
+        copies: 1,
+        stage: 1,
+        serial_number: 2,
+        unlocked_at: '2026-12-22T10:00:00.000Z',
+      },
+    ],
+    deckRows: [],
+    remoteCards: [],
+  });
+  assert.equal(hydratedRealOmitted.profile.isTestAccount, false);
+  assert.equal(hydratedRealOmitted.inventory[CREATOR_CARD_ID]?.serialNumber, 2);
+
+  // devUnlockAllCards with isTestAccount: true must NOT assign a serialNumber
+  const testDevState = createStarterState();
+  testDevState.profile.isAdmin = true;
+  testDevState.profile.isTestAccount = true;
+  const unlockedForTest = devUnlockAllCards(testDevState, { includeCreatorPromo: true });
+  assert.ok(unlockedForTest.inventory[CREATOR_CARD_ID]);
+  assert.equal(unlockedForTest.inventory[CREATOR_CARD_ID].serialNumber, undefined);
+  assert.equal(unlockedForTest.localCreatorSerialCounter, 1);
+
+  // applyBattleOutcome offline for creator_challenge with isTestAccount: true
+  const outcomeTest = await applyBattleOutcome(testDevState, {
+    mode: 'creator_challenge',
+    opponentId: 'creator_challenge',
+    won: true,
+    turns: 5,
+    rewardCoins: 100,
+    rewardXp: 50,
+  });
+  assert.equal(outcomeTest.unlockedCreatorCard, true);
+  assert.equal(outcomeTest.unlockedCreatorSerial, undefined);
+  assert.equal(outcomeTest.nextState.inventory[CREATOR_CARD_ID]?.serialNumber, undefined);
+  assert.equal(outcomeTest.nextState.localCreatorSerialCounter, 1);
 });

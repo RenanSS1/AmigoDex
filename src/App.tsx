@@ -401,6 +401,7 @@ export default function App() {
     setState(res.nextState);
     return {
       unlockedCreatorSerial: res.unlockedCreatorSerial,
+      unlockedCreatorCard: res.unlockedCreatorCard,
       isFirstClear: res.isFirstClear,
       isTrainingReplay: res.isTrainingReplay,
       gainedCoins: res.gainedCoins,
