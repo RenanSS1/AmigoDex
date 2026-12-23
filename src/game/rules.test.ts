@@ -111,10 +111,20 @@ import {
   normalizeRoomCode,
 } from './seededRng';
 import {
+  PVP_EMOTES,
+  PVP_EMOTE_COOLDOWN_MS,
   buildPvpDeckSnapshot,
   buildPvpShareUrl,
   buildPvpWhatsAppUrl,
+  canSendPvpEmote,
+  findPlayerRankingPosition,
+  formatRelativeTimePtBr,
+  getPvpEmoteById,
+  mapOpenRoomRows,
+  mapRankingRows,
+  mapRecentMatchRows,
   reconstructPvpMatchState,
+  reducePvpRematchState,
   type PvpActionPayload,
   type PvpActionRow,
   type PvpRoomRow,
@@ -3716,4 +3726,88 @@ test('Enrico passive "Olho de Mercado (550M)": gains +1 ATK on kill (attacking a
   assert.equal(m.player.board.length, 1);
   assert.equal(m.player.board[0].attack, 5, 'Enrico gains +1 ATK when killing as defender');
   assert.equal(m.player.board[0].hp, 1);
+});
+
+test('PvP Hub helpers: map RPC rows, locate player rank, and format relative time in pt-BR', () => {
+  const ranking = mapRankingRows([
+    { id: 'u1', display_name: 'Yago', avatar_url: 'https://img/y.png', level: 4, wins_pvp: 7 },
+    { id: 'u2', display_name: '  ', avatar_url: '', level: 0, wins_pvp: -2 },
+    { id: '', display_name: 'Inválido', level: 1, wins_pvp: 9 },
+    null,
+  ]);
+  assert.deepEqual(ranking, [
+    { id: 'u1', displayName: 'Yago', avatarUrl: 'https://img/y.png', level: 4, winsPvp: 7 },
+    { id: 'u2', displayName: 'Desafiante', avatarUrl: null, level: 1, winsPvp: 0 },
+  ]);
+
+  assert.deepEqual(findPlayerRankingPosition(ranking, 'u1', 0), { rank: 1, winsPvp: 7 });
+  assert.deepEqual(findPlayerRankingPosition(ranking, 'u2', 3), { rank: 2, winsPvp: 0 });
+  assert.deepEqual(findPlayerRankingPosition(ranking, 'unranked', 2), { rank: null, winsPvp: 2 });
+  assert.deepEqual(findPlayerRankingPosition(ranking, undefined, 0), { rank: null, winsPvp: 0 });
+
+  const openRooms = mapOpenRoomRows([
+    { code: 'a7k9p2', host_id: 'u1', host_name: 'Yago', created_at: '2026-12-23T19:00:00.000Z' },
+    { code: 'BAD', host_id: 'u2', host_name: 'X', created_at: '2026-12-23T19:00:00.000Z' },
+    { code: 'Z8M4Q2', host_id: '', host_name: 'SemHost', created_at: '2026-12-23T19:00:00.000Z' },
+  ]);
+  assert.deepEqual(openRooms, [
+    { code: 'A7K9P2', hostId: 'u1', hostName: 'Yago', createdAt: '2026-12-23T19:00:00.000Z' },
+  ]);
+
+  const recent = mapRecentMatchRows([
+    {
+      room_id: 'A7K9P2',
+      winner_id: 'u1',
+      winner_name: 'Yago',
+      loser_name: 'Renan',
+      finished_at: '2026-12-23T18:50:00.000Z',
+    },
+    { room_id: '', winner_id: 'u1', winner_name: 'A', loser_name: 'B', finished_at: '2026-12-23T18:50:00.000Z' },
+  ]);
+  assert.deepEqual(recent, [
+    {
+      roomId: 'A7K9P2',
+      winnerId: 'u1',
+      winnerName: 'Yago',
+      loserName: 'Renan',
+      finishedAt: '2026-12-23T18:50:00.000Z',
+    },
+  ]);
+
+  const baseNow = Date.parse('2026-12-23T19:00:00.000Z');
+  assert.equal(formatRelativeTimePtBr('2026-12-23T18:59:35.000Z', baseNow), 'agora');
+  assert.equal(formatRelativeTimePtBr('2026-12-23T18:50:00.000Z', baseNow), 'há 10 min');
+  assert.equal(formatRelativeTimePtBr('2026-12-23T17:00:00.000Z', baseNow), 'há 2 h');
+  assert.equal(formatRelativeTimePtBr('2026-12-22T19:00:00.000Z', baseNow), 'há 1 dia');
+  assert.equal(formatRelativeTimePtBr('2026-12-20T19:00:00.000Z', baseNow), 'há 3 dias');
+  assert.equal(formatRelativeTimePtBr('data-invalida', baseNow), 'recente');
+});
+
+test('PvP Emotes & Rematch helpers: 4 reactions, 3s cooldown, and rematch state transitions', () => {
+  // Exact 4 reactions
+  assert.equal(PVP_EMOTES.length, 4);
+  assert.deepEqual(
+    PVP_EMOTES.map((e) => `${e.emoji} ${e.label}`),
+    ['👏 Boa jogada', '😂 Freguês', '😱 Eita!', '🫡 GG']
+  );
+  assert.equal(getPvpEmoteById('gg')?.label, 'GG');
+  assert.equal(getPvpEmoteById('unknown'), null);
+  assert.equal(getPvpEmoteById(null), null);
+
+  // Cooldown 3000ms
+  assert.deepEqual(canSendPvpEmote(null, 10000), { allowed: true, remainingMs: 0 });
+  assert.deepEqual(canSendPvpEmote(10000, 11200), {
+    allowed: false,
+    remainingMs: PVP_EMOTE_COOLDOWN_MS - 1200,
+  });
+  assert.deepEqual(canSendPvpEmote(10000, 13000), { allowed: true, remainingMs: 0 });
+
+  // Rematch state machine
+  assert.equal(reducePvpRematchState('idle', 'local_request'), 'waiting_opponent');
+  assert.equal(reducePvpRematchState('waiting_opponent', 'remote_request'), 'starting');
+  assert.equal(reducePvpRematchState('idle', 'remote_request'), 'opponent_requested');
+  assert.equal(reducePvpRematchState('opponent_requested', 'local_request'), 'starting');
+  assert.equal(reducePvpRematchState('waiting_opponent', 'remote_declined'), 'declined');
+  assert.equal(reducePvpRematchState('starting', 'remote_declined'), 'starting');
+  assert.equal(reducePvpRematchState('declined', 'reset'), 'idle');
 });

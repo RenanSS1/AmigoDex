@@ -138,9 +138,33 @@ export interface PvpRoomRow {
   guest_deck: PvpDeckSnapshot | null;
   seed: number;
   status: PvpRoomStatus;
+  is_public?: boolean;
   winner_id: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface PvpRankingEntry {
+  id: string;
+  displayName: string;
+  avatarUrl: string | null;
+  level: number;
+  winsPvp: number;
+}
+
+export interface OpenPvpRoom {
+  code: string;
+  hostId: string;
+  hostName: string;
+  createdAt: string;
+}
+
+export interface RecentPvpMatch {
+  roomId: string;
+  winnerId: string;
+  winnerName: string;
+  loserName: string;
+  finishedAt: string;
 }
 
 export type PvpActionPayload =
@@ -158,14 +182,109 @@ export interface PvpActionRow {
   created_at: string;
 }
 
+export const PVP_EMOTE_DISPLAY_MS = 2500;
+export const PVP_EMOTE_COOLDOWN_MS = 3000;
+
+export type PvpEmoteId = 'nice_play' | 'fregues' | 'eita' | 'gg';
+
+export interface PvpEmoteDefinition {
+  id: PvpEmoteId;
+  emoji: string;
+  label: string;
+}
+
+export const PVP_EMOTES: readonly PvpEmoteDefinition[] = [
+  { id: 'nice_play', emoji: '👏', label: 'Boa jogada' },
+  { id: 'fregues', emoji: '😂', label: 'Freguês' },
+  { id: 'eita', emoji: '😱', label: 'Eita!' },
+  { id: 'gg', emoji: '🫡', label: 'GG' },
+] as const;
+
+export interface PvpEmotePayload {
+  emoteId: PvpEmoteId;
+  senderId: string;
+  sentAt: number;
+}
+
+export type PvpRematchStatus =
+  | 'idle'
+  | 'waiting_opponent'
+  | 'opponent_requested'
+  | 'starting'
+  | 'declined';
+
+export type PvpRematchEvent =
+  | 'local_request'
+  | 'remote_request'
+  | 'remote_declined'
+  | 'reset';
+
+export interface PvpRematchSignalPayload {
+  senderId: string;
+}
+
+export interface PvpRematchStartPayload {
+  roomCode: string;
+  senderId: string;
+}
+
+export function getPvpEmoteById(id: unknown): PvpEmoteDefinition | null {
+  if (typeof id !== 'string') return null;
+  return PVP_EMOTES.find((item) => item.id === id) ?? null;
+}
+
+export function canSendPvpEmote(
+  lastSentAtMs: number | null,
+  nowMs: number = Date.now()
+): { allowed: boolean; remainingMs: number } {
+  if (lastSentAtMs === null || !Number.isFinite(lastSentAtMs)) {
+    return { allowed: true, remainingMs: 0 };
+  }
+  const elapsed = Math.max(0, nowMs - lastSentAtMs);
+  if (elapsed >= PVP_EMOTE_COOLDOWN_MS) {
+    return { allowed: true, remainingMs: 0 };
+  }
+  return { allowed: false, remainingMs: PVP_EMOTE_COOLDOWN_MS - elapsed };
+}
+
+export function reducePvpRematchState(
+  current: PvpRematchStatus,
+  event: PvpRematchEvent
+): PvpRematchStatus {
+  if (event === 'reset') return 'idle';
+  if (event === 'local_request') {
+    if (current === 'idle') return 'waiting_opponent';
+    if (current === 'opponent_requested') return 'starting';
+    return current;
+  }
+  if (event === 'remote_request') {
+    if (current === 'idle') return 'opponent_requested';
+    if (current === 'waiting_opponent') return 'starting';
+    return current;
+  }
+  if (event === 'remote_declined') {
+    if (current === 'starting') return 'starting';
+    return 'declined';
+  }
+  return current;
+}
+
 export interface PvpRoomCallbacks {
   onRoomUpdate?: (room: PvpRoomRow) => void;
   onAction?: (actionRow: PvpActionRow) => void;
+  onEmote?: (payload: PvpEmotePayload) => void;
+  onRematchRequest?: (payload: PvpRematchSignalPayload) => void;
+  onRematchStart?: (payload: PvpRematchStartPayload) => void;
+  onRematchDeclined?: (payload: PvpRematchSignalPayload) => void;
   onDisconnect?: (status: string, err?: Error) => void;
 }
 
 const MAX_ROOM_CODE_RETRIES = 5;
 const PVP_BROADCAST_EVENT = 'pvp_action';
+const PVP_EMOTE_EVENT = 'pvp_emote';
+const PVP_REMATCH_REQUEST_EVENT = 'rematch_request';
+const PVP_REMATCH_START_EVENT = 'rematch_start';
+const PVP_REMATCH_DECLINED_EVENT = 'rematch_declined';
 
 function requireSupabaseClient(): SupabaseClient {
   if (!supabase) {
@@ -200,11 +319,13 @@ function getValidatedRoomCode(rawCode: string): string {
  */
 export async function createPvpRoom(
   deckSnapshot: PvpDeckSnapshot,
-  hostName: string
+  hostName: string,
+  options?: { isPublic?: boolean }
 ): Promise<PvpRoomRow> {
   const client = requireSupabaseClient();
   const hostId = await requireAuthenticatedUserId(client);
   const safeHostName = hostName.trim().slice(0, 40) || 'Desafiante';
+  const isPublic = options?.isPublic ?? true;
 
   for (let attempt = 0; attempt < MAX_ROOM_CODE_RETRIES; attempt += 1) {
     const code = generateRoomCode();
@@ -219,6 +340,7 @@ export async function createPvpRoom(
         host_deck: deckSnapshot,
         seed,
         status: 'waiting',
+        is_public: isPublic,
       })
       .select('*')
       .single();
@@ -238,6 +360,62 @@ export async function createPvpRoom(
   }
 
   throw new Error('Não foi possível gerar um código de sala único. Tente novamente.');
+}
+
+/**
+ * Cria automaticamente uma nova sala privada de revanche (mesmos decks e jogadores,
+ * nova seed e novo código) mantendo ambos direto em `status = 'playing'`.
+ * Apenas o host original pode executar esta chamada (RLS de INSERT exige auth.uid() = host_id).
+ */
+export async function createPvpRematchRoom(previousRoom: PvpRoomRow): Promise<PvpRoomRow> {
+  const client = requireSupabaseClient();
+  const hostId = await requireAuthenticatedUserId(client);
+  if (hostId !== previousRoom.host_id) {
+    throw new Error('Apenas o anfitrião da partida pode criar a sala de revanche.');
+  }
+  if (!previousRoom.guest_id || !previousRoom.guest_deck) {
+    throw new Error('Dados do oponente incompletos para iniciar a revanche.');
+  }
+
+  const safeHostName = previousRoom.host_name.trim().slice(0, 40) || 'Desafiante';
+  const safeGuestName = (previousRoom.guest_name ?? 'Desafiante').trim().slice(0, 40) || 'Desafiante';
+
+  for (let attempt = 0; attempt < MAX_ROOM_CODE_RETRIES; attempt += 1) {
+    const code = generateRoomCode();
+    const seed = generateMatchSeed();
+
+    const { data, error } = await client
+      .from('pvp_rooms')
+      .insert({
+        code,
+        host_id: hostId,
+        host_name: safeHostName,
+        guest_id: previousRoom.guest_id,
+        guest_name: safeGuestName,
+        host_deck: previousRoom.host_deck,
+        guest_deck: previousRoom.guest_deck,
+        seed,
+        status: 'playing',
+        is_public: false,
+      })
+      .select('*')
+      .single();
+
+    if (error) {
+      if (error.code === '23505' && attempt < MAX_ROOM_CODE_RETRIES - 1) {
+        continue;
+      }
+      throw new Error(`Erro ao criar sala de revanche: ${error.message}`);
+    }
+
+    if (!data) {
+      throw new Error('Erro ao criar sala de revanche: resposta vazia do servidor.');
+    }
+
+    return data as PvpRoomRow;
+  }
+
+  throw new Error('Não foi possível gerar um código único para a revanche. Tente novamente.');
 }
 
 /**
@@ -316,6 +494,180 @@ export async function fetchPvpRoom(code: string): Promise<PvpRoomRow | null> {
   }
 
   return (data as PvpRoomRow | null) ?? null;
+}
+
+/**
+ * Converte linhas brutas da RPC `get_pvp_ranking()` em entries tipadas e sanitizadas.
+ */
+export function mapRankingRows(rows: unknown): PvpRankingEntry[] {
+  if (!Array.isArray(rows)) return [];
+  const entries: PvpRankingEntry[] = [];
+  for (const raw of rows) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rec = raw as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    if (!id) continue;
+    const rawName = typeof rec.display_name === 'string' ? rec.display_name.trim() : '';
+    const displayName = rawName || 'Desafiante';
+    const avatarUrl =
+      typeof rec.avatar_url === 'string' && rec.avatar_url.trim().length > 0
+        ? rec.avatar_url.trim()
+        : null;
+    const levelRaw = Number(rec.level);
+    const winsRaw = Number(rec.wins_pvp);
+    entries.push({
+      id,
+      displayName,
+      avatarUrl,
+      level: Number.isFinite(levelRaw) && levelRaw > 0 ? Math.floor(levelRaw) : 1,
+      winsPvp: Number.isFinite(winsRaw) && winsRaw > 0 ? Math.floor(winsRaw) : 0,
+    });
+  }
+  return entries;
+}
+
+/**
+ * Converte linhas brutas da RPC `get_open_pvp_rooms()` em salas tipadas e sanitizadas.
+ */
+export function mapOpenRoomRows(rows: unknown): OpenPvpRoom[] {
+  if (!Array.isArray(rows)) return [];
+  const rooms: OpenPvpRoom[] = [];
+  for (const raw of rows) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rec = raw as Record<string, unknown>;
+    const rawCode = typeof rec.code === 'string' ? normalizeRoomCode(rec.code) : '';
+    if (!isValidRoomCode(rawCode)) continue;
+    const hostId = typeof rec.host_id === 'string' ? rec.host_id.trim() : '';
+    if (!hostId) continue;
+    const rawName = typeof rec.host_name === 'string' ? rec.host_name.trim() : '';
+    const createdAt = typeof rec.created_at === 'string' ? rec.created_at : '';
+    if (!createdAt) continue;
+    rooms.push({
+      code: rawCode,
+      hostId,
+      hostName: rawName || 'Desafiante',
+      createdAt,
+    });
+  }
+  return rooms;
+}
+
+/**
+ * Converte linhas brutas da RPC `get_recent_pvp_matches()` em duelos tipados e sanitizados.
+ */
+export function mapRecentMatchRows(rows: unknown): RecentPvpMatch[] {
+  if (!Array.isArray(rows)) return [];
+  const matches: RecentPvpMatch[] = [];
+  for (const raw of rows) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rec = raw as Record<string, unknown>;
+    const roomId = typeof rec.room_id === 'string' ? rec.room_id.trim() : '';
+    const winnerId = typeof rec.winner_id === 'string' ? rec.winner_id.trim() : '';
+    if (!roomId || !winnerId) continue;
+    const winnerName =
+      typeof rec.winner_name === 'string' && rec.winner_name.trim().length > 0
+        ? rec.winner_name.trim()
+        : 'Jogador';
+    const loserName =
+      typeof rec.loser_name === 'string' && rec.loser_name.trim().length > 0
+        ? rec.loser_name.trim()
+        : 'Jogador';
+    const finishedAt = typeof rec.finished_at === 'string' ? rec.finished_at : '';
+    if (!finishedAt) continue;
+    matches.push({
+      roomId,
+      winnerId,
+      winnerName,
+      loserName,
+      finishedAt,
+    });
+  }
+  return matches;
+}
+
+/**
+ * Localiza a posição atual (1-indexed) e vitórias do jogador no ranking PvP.
+ */
+export function findPlayerRankingPosition(
+  ranking: readonly PvpRankingEntry[],
+  playerId: string | undefined,
+  fallbackWins = 0
+): { rank: number | null; winsPvp: number } {
+  const safeFallback =
+    Number.isFinite(fallbackWins) && fallbackWins > 0 ? Math.floor(fallbackWins) : 0;
+  if (!playerId) {
+    return { rank: null, winsPvp: safeFallback };
+  }
+  const index = ranking.findIndex((entry) => entry.id === playerId);
+  if (index === -1) {
+    return { rank: null, winsPvp: safeFallback };
+  }
+  return {
+    rank: index + 1,
+    winsPvp: ranking[index].winsPvp,
+  };
+}
+
+/**
+ * Formata timestamp ISO em tempo relativo curto em pt-BR (ex.: "agora", "há 10 min").
+ */
+export function formatRelativeTimePtBr(isoDate: string, nowMs: number = Date.now()): string {
+  const targetMs = Date.parse(isoDate);
+  if (!Number.isFinite(targetMs)) return 'recente';
+  const diffSeconds = Math.max(0, Math.floor((nowMs - targetMs) / 1000));
+  if (diffSeconds < 45) return 'agora';
+  const diffMinutes = Math.floor(diffSeconds / 60);
+  if (diffMinutes < 60) return `há ${diffMinutes} min`;
+  const diffHours = Math.floor(diffMinutes / 60);
+  if (diffHours < 24) return `há ${diffHours} h`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays === 1) return 'há 1 dia';
+  return `há ${diffDays} dias`;
+}
+
+/**
+ * Carrega o Ranking PvP (apenas jogadores que já jogaram PvP, ordenado por vitórias).
+ */
+export async function fetchPvpRanking(): Promise<PvpRankingEntry[]> {
+  const client = requireSupabaseClient();
+  await requireAuthenticatedUserId(client);
+
+  const { data, error } = await client.rpc('get_pvp_ranking');
+  if (error) {
+    throw new Error(`Erro ao carregar ranking PvP: ${error.message}`);
+  }
+  return mapRankingRows(data);
+}
+
+/**
+ * Lista salas públicas abertas aguardando oponente (últimos 15 minutos).
+ */
+export async function fetchOpenPvpRooms(): Promise<OpenPvpRoom[]> {
+  const client = requireSupabaseClient();
+  await requireAuthenticatedUserId(client);
+
+  const { data, error } = await client.rpc('get_open_pvp_rooms');
+  if (error) {
+    throw new Error(`Erro ao carregar salas abertas: ${error.message}`);
+  }
+  return mapOpenRoomRows(data);
+}
+
+/**
+ * Lista os últimos duelos PvP finalizados para o mini-feed da Arena.
+ */
+export async function fetchRecentPvpMatches(limitCount = 8): Promise<RecentPvpMatch[]> {
+  const client = requireSupabaseClient();
+  await requireAuthenticatedUserId(client);
+
+  const safeLimit = Math.max(1, Math.min(Math.floor(limitCount) || 8, 50));
+  const { data, error } = await client.rpc('get_recent_pvp_matches', {
+    limit_count: safeLimit,
+  });
+  if (error) {
+    throw new Error(`Erro ao carregar últimos duelos PvP: ${error.message}`);
+  }
+  return mapRecentMatchRows(data);
 }
 
 /**
@@ -458,6 +810,48 @@ export function subscribeToPvpRoom(
         callbacks.onAction(actionRow);
       }
     })
+    .on('broadcast', { event: PVP_EMOTE_EVENT }, (msg) => {
+      const payload = msg?.payload as Partial<PvpEmotePayload> | undefined;
+      if (
+        payload &&
+        typeof payload.senderId === 'string' &&
+        getPvpEmoteById(payload.emoteId) &&
+        callbacks.onEmote
+      ) {
+        callbacks.onEmote({
+          emoteId: payload.emoteId as PvpEmoteId,
+          senderId: payload.senderId,
+          sentAt: typeof payload.sentAt === 'number' ? payload.sentAt : Date.now(),
+        });
+      }
+    })
+    .on('broadcast', { event: PVP_REMATCH_REQUEST_EVENT }, (msg) => {
+      const payload = msg?.payload as Partial<PvpRematchSignalPayload> | undefined;
+      if (payload && typeof payload.senderId === 'string' && callbacks.onRematchRequest) {
+        callbacks.onRematchRequest({ senderId: payload.senderId });
+      }
+    })
+    .on('broadcast', { event: PVP_REMATCH_START_EVENT }, (msg) => {
+      const payload = msg?.payload as Partial<PvpRematchStartPayload> | undefined;
+      if (
+        payload &&
+        typeof payload.senderId === 'string' &&
+        typeof payload.roomCode === 'string' &&
+        isValidRoomCode(payload.roomCode) &&
+        callbacks.onRematchStart
+      ) {
+        callbacks.onRematchStart({
+          roomCode: normalizeRoomCode(payload.roomCode),
+          senderId: payload.senderId,
+        });
+      }
+    })
+    .on('broadcast', { event: PVP_REMATCH_DECLINED_EVENT }, (msg) => {
+      const payload = msg?.payload as Partial<PvpRematchSignalPayload> | undefined;
+      if (payload && typeof payload.senderId === 'string' && callbacks.onRematchDeclined) {
+        callbacks.onRematchDeclined({ senderId: payload.senderId });
+      }
+    })
     .subscribe((status, err) => {
       if (
         (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') &&
@@ -468,6 +862,87 @@ export function subscribeToPvpRoom(
     });
 
   return channel;
+}
+
+/**
+ * Envia uma reação rápida via Broadcast Realtime (sem gravar no banco de dados).
+ */
+export async function sendPvpEmote(
+  channel: RealtimeChannel,
+  emoteId: PvpEmoteId,
+  senderId: string
+): Promise<void> {
+  try {
+    await channel.send({
+      type: 'broadcast',
+      event: PVP_EMOTE_EVENT,
+      payload: {
+        emoteId,
+        senderId,
+        sentAt: Date.now(),
+      } satisfies PvpEmotePayload,
+    });
+  } catch (err) {
+    console.warn('[PvP Realtime] Falha ao enviar emote:', err);
+  }
+}
+
+/**
+ * Solicita ou aceita revanche no canal Realtime da sala atual.
+ */
+export async function sendPvpRematchRequest(
+  channel: RealtimeChannel,
+  senderId: string
+): Promise<void> {
+  try {
+    await channel.send({
+      type: 'broadcast',
+      event: PVP_REMATCH_REQUEST_EVENT,
+      payload: { senderId } satisfies PvpRematchSignalPayload,
+    });
+  } catch (err) {
+    console.warn('[PvP Realtime] Falha ao enviar pedido de revanche:', err);
+  }
+}
+
+/**
+ * Notifica o convidado sobre a nova sala de revanche criada pelo host.
+ */
+export async function sendPvpRematchStart(
+  channel: RealtimeChannel,
+  roomCode: string,
+  senderId: string
+): Promise<void> {
+  const normalizedCode = getValidatedRoomCode(roomCode);
+  const res = await channel.send({
+    type: 'broadcast',
+    event: PVP_REMATCH_START_EVENT,
+    payload: {
+      roomCode: normalizedCode,
+      senderId,
+    } satisfies PvpRematchStartPayload,
+  });
+  if (res !== 'ok') {
+    throw new Error(`Falha ao notificar oponente sobre a revanche (${res}).`);
+  }
+}
+
+/**
+ * Avisa o oponente que o jogador saiu/recusou a revanche para liberar o botão OK.
+ */
+export async function sendPvpRematchDeclined(
+  channel: RealtimeChannel,
+  senderId: string
+): Promise<void> {
+  try {
+    await channel.send({
+      type: 'broadcast',
+      event: PVP_REMATCH_DECLINED_EVENT,
+      payload: { senderId } satisfies PvpRematchSignalPayload,
+    });
+  } catch (err) {
+    console.warn('[PvP Realtime] Falha ao enviar recusa de revanche:', err);
+  }
 }
 
 /**

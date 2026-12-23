@@ -172,12 +172,17 @@ create table if not exists public.pvp_rooms (
   guest_deck jsonb,
   seed integer not null,
   status text not null default 'waiting' check (status in ('waiting','playing','finished','abandoned')),
+  is_public boolean not null default true,
   winner_id uuid references public.profiles(id) on delete set null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
+-- Migração idempotente para bancos já existentes
+alter table public.pvp_rooms add column if not exists is_public boolean not null default true;
+
 create index if not exists idx_pvp_rooms_status on public.pvp_rooms (status);
+create index if not exists idx_pvp_rooms_open_public on public.pvp_rooms (status, is_public, created_at desc);
 
 create or replace function public.touch_pvp_rooms_updated_at()
 returns trigger language plpgsql as $$
@@ -487,6 +492,106 @@ begin
 end;
 $$;
 
+-- 12b. RPCs do Hub PvP (Ranking, Últimos Duelos e Salas Abertas)
+create or replace function public.get_pvp_ranking()
+returns table (
+  id uuid,
+  display_name text,
+  avatar_url text,
+  level integer,
+  wins_pvp integer
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    p.id,
+    p.display_name,
+    p.avatar_url,
+    p.level,
+    p.wins_pvp
+  from public.profiles p
+  where p.wins_pvp > 0
+     or exists (
+       select 1
+       from public.pvp_rooms r
+       where (
+         r.status = 'finished'
+         or (r.status = 'abandoned' and r.guest_id is not null and r.winner_id is not null)
+       )
+         and (r.host_id = p.id or r.guest_id = p.id)
+     )
+  order by p.wins_pvp desc, p.level desc, p.display_name asc;
+$$;
+
+create or replace function public.get_recent_pvp_matches(limit_count int default 8)
+returns table (
+  room_id text,
+  winner_id uuid,
+  winner_name text,
+  loser_name text,
+  finished_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    r.code as room_id,
+    r.winner_id,
+    case
+      when r.winner_id = r.host_id then coalesce(nullif(trim(hp.display_name), ''), r.host_name, 'Jogador')
+      else coalesce(nullif(trim(gp.display_name), ''), r.guest_name, 'Jogador')
+    end as winner_name,
+    case
+      when r.winner_id = r.host_id then coalesce(nullif(trim(gp.display_name), ''), r.guest_name, 'Jogador')
+      else coalesce(nullif(trim(hp.display_name), ''), r.host_name, 'Jogador')
+    end as loser_name,
+    r.updated_at as finished_at
+  from public.pvp_rooms r
+  left join public.profiles hp on hp.id = r.host_id
+  left join public.profiles gp on gp.id = r.guest_id
+  where (
+    r.status = 'finished'
+    or (r.status = 'abandoned' and r.guest_id is not null and r.winner_id is not null)
+  )
+    and r.winner_id is not null
+    and r.guest_id is not null
+    and (r.winner_id = r.host_id or r.winner_id = r.guest_id)
+  order by r.updated_at desc
+  limit greatest(1, least(coalesce(limit_count, 8), 50));
+$$;
+
+create or replace function public.get_open_pvp_rooms()
+returns table (
+  code text,
+  host_id uuid,
+  host_name text,
+  created_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    r.code,
+    r.host_id,
+    coalesce(nullif(trim(hp.display_name), ''), r.host_name, 'Desafiante') as host_name,
+    r.created_at
+  from public.pvp_rooms r
+  left join public.profiles hp on hp.id = r.host_id
+  where r.status = 'waiting'
+    and r.is_public = true
+    and r.guest_id is null
+    and r.created_at >= now() - interval '15 minutes'
+  order by r.created_at desc
+  limit 20;
+$$;
+
 -- 13. Row Level Security (RLS)
 alter table public.profiles enable row level security;
 alter table public.cards enable row level security;
@@ -638,3 +743,12 @@ grant execute on function public.claim_creator_card(text) to authenticated;
 grant select, insert, update on table public.pvp_rooms to authenticated;
 grant select, insert on table public.pvp_room_actions to authenticated;
 grant usage, select on sequence public.pvp_room_actions_id_seq to authenticated;
+
+-- RPCs do Hub PvP (acesso restrito a usuários autenticados)
+revoke all on function public.get_pvp_ranking() from public;
+revoke all on function public.get_recent_pvp_matches(int) from public;
+revoke all on function public.get_open_pvp_rooms() from public;
+
+grant execute on function public.get_pvp_ranking() to authenticated;
+grant execute on function public.get_recent_pvp_matches(int) to authenticated;
+grant execute on function public.get_open_pvp_rooms() to authenticated;

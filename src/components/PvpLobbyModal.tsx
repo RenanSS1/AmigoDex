@@ -4,8 +4,10 @@ import {
   AlertTriangle,
   Check,
   Copy,
+  Globe,
   Link2,
   Loader2,
+  Lock,
   LogIn,
   Pencil,
   Share2,
@@ -62,6 +64,7 @@ export const PvpLobbyModal: React.FC<PvpLobbyModalProps> = ({
   onMatchReady,
 }) => {
   const [joinCode, setJoinCode] = useState('');
+  const [isPublicRoom, setIsPublicRoom] = useState(true);
   const [hostingRoom, setHostingRoom] = useState<PvpRoomRow | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [isJoining, setIsJoining] = useState(false);
@@ -220,7 +223,9 @@ export const PvpLobbyModal: React.FC<PvpLobbyModalProps> = ({
     setErrorMsg(null);
     setIsCreating(true);
     try {
-      const created = await createPvpRoom(deckSnapshot, playerName);
+      const created = await createPvpRoom(deckSnapshot, playerName, {
+        isPublic: isPublicRoom,
+      });
       saveActivePvpRoomCode(created.code);
       soundFx.playCardFlip();
       setHostingRoom(created);
@@ -496,6 +501,34 @@ export const PvpLobbyModal: React.FC<PvpLobbyModalProps> = ({
                   <p className="text-xs text-slate-300 mt-0.5">
                     Gere um código de 6 caracteres e envie pelo WhatsApp para seu amigo entrar na hora.
                   </p>
+                </div>
+                <div className="grid grid-cols-2 p-0.5 rounded-lg bg-[#070B18] border border-slate-700/80">
+                  <button
+                    type="button"
+                    aria-pressed={isPublicRoom}
+                    onClick={() => setIsPublicRoom(true)}
+                    className={`min-h-[32px] px-2 rounded-md text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                      isPublicRoom
+                        ? 'bg-sky-500/25 text-sky-200 border border-sky-400/55'
+                        : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                    }`}
+                  >
+                    <Globe className="w-3.5 h-3.5 shrink-0" />
+                    <span>Pública</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={!isPublicRoom}
+                    onClick={() => setIsPublicRoom(false)}
+                    className={`min-h-[32px] px-2 rounded-md text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                      !isPublicRoom
+                        ? 'bg-[#C89B3C]/22 text-[#F6E2A5] border border-[#C89B3C]/55'
+                        : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                    }`}
+                  >
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>Privada</span>
+                  </button>
                 </div>
                 <button
                   type="button"
