@@ -7,10 +7,13 @@ import {
   ChevronRight,
   ChevronsRight,
   Clock,
+  Coins,
   HelpCircle,
   Layers,
   RotateCcw,
+  ShoppingBag,
   Sparkles,
+  Store,
 } from 'lucide-react';
 import { soundFx } from '../game/audio';
 import { AMIZADE_CARD_ID, RARITY_META } from '../game/cards';
@@ -31,6 +34,10 @@ import {
   getCarouselSignedOffset,
   wrapCarouselIndex,
 } from '../game/packGesture';
+import {
+  DAILY_SHOP_PURCHASE_LIMIT,
+  type ShopAndMissionsState,
+} from '../game/shopMissions';
 import type { EvolutionStage, PackPullItem, PlayerProfile, Rarity, UserCardState } from '../game/types';
 import { AmigoCard } from './AmigoCard';
 import { CardCornerOrnaments } from './CardCornerOrnaments';
@@ -40,8 +47,11 @@ interface PackOpenerProps {
   profile: PlayerProfile;
   inventory?: Record<string, UserCardState>;
   devInfinitePacks?: boolean;
+  shopState?: ShopAndMissionsState | null;
+  shopLoading?: boolean;
   onOpenPack: (source: 'daily' | 'coins') => { pulls: PackPullItem[]; error?: string };
   onGoToAlbum: () => void;
+  onEnterShop?: () => void;
 }
 
 type PackPhase = 'carousel' | 'focus' | 'ripping' | 'stack' | 'summary';
@@ -156,8 +166,11 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
   profile,
   inventory,
   devInfinitePacks = false,
+  shopState,
+  shopLoading = false,
   onOpenPack,
   onGoToAlbum,
+  onEnterShop,
 }) => {
   const [phase, setPhase] = useState<PackPhase>('carousel');
   const [activePackIdx, setActivePackIdx] = useState(0);
@@ -521,198 +534,282 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
       )}
 
       {/* ============================================================
-          STAGE 1: CLEAN POCKET-STYLE PACK HERO (CAROUSEL OR COOLDOWN)
+          STAGE 1: CLEAN POCKET-STYLE PACK HERO + LOJA ENTRY PANEL
          ============================================================ */}
-      {phase === 'carousel' && (
-        <div className="w-full flex flex-col items-center justify-center gap-4">
-          {hasAnyPackAvailable ? (
-            <>
-              {/* Minimal Pack Type Pill */}
-              <div className="flex items-center gap-1.5">
-                <div className="rounded-lg bg-[#0D132B]/85 border border-[#C89B3C]/45 px-3 py-1 text-[11px] font-semibold tracking-wider uppercase text-sky-300">
-                  {devInfinitePacks
-                    ? 'Pacotes Infinitos'
-                    : dailyAvailable
-                    ? 'Pacote Diário'
-                    : `Extra Semanal · ${WEEKLY_COIN_PACK_COST}`}
-                </div>
-                {devInfinitePacks && (
-                  <span className="rounded-md bg-amber-500/20 border border-amber-400/50 px-2 py-1 text-[10px] font-bold tracking-wider uppercase text-amber-300">
-                    DEV
-                  </span>
-                )}
-              </div>
+      {phase === 'carousel' && (() => {
+        const dailyPurchasesUsed = shopState?.dailyPurchasesUsed ?? 0;
+        const dailyPurchasesLimit = shopState?.dailyPurchasesLimit ?? DAILY_SHOP_PURCHASE_LIMIT;
 
-              {/* 3D Floating Carousel — Protagonist Centerpiece */}
-              <div
-                onPointerDown={handleCarouselPointerDown}
-                onPointerMove={handleCarouselPointerMove}
-                onPointerUp={handleCarouselPointerUp}
-                onPointerCancel={handleCarouselPointerUp}
-                className="relative w-full h-[330px] sm:h-[400px] flex items-center justify-center perspective-1000 select-none touch-pan-y"
-              >
-                <button
-                  type="button"
-                  aria-label="Pacote anterior"
-                  onClick={() => rotateCarousel(-1)}
-                  className="absolute left-1 sm:left-8 z-40 w-9 h-9 rounded-lg bg-[#0D132B]/85 hover:bg-[#1B254F] border border-[#C89B3C]/45 flex items-center justify-center text-[#F6E2A5] cursor-pointer transition-colors"
-                >
-                  <ChevronLeft className="w-5 h-5" />
-                </button>
+        return (
+          <div className="w-full flex flex-col gap-5 md:grid md:grid-cols-[minmax(0,1fr)_284px] lg:grid-cols-[minmax(0,1fr)_316px] md:items-center md:gap-6">
+            {/* Pack Column */}
+            <div className="relative w-full flex flex-col items-center justify-center gap-4 md:pr-4">
+              {hasAnyPackAvailable ? (
+                <>
+                  {/* Minimal Pack Type Pill */}
+                  <div className="flex items-center gap-1.5">
+                    <div className="rounded-lg bg-[#0D132B]/85 border border-[#C89B3C]/45 px-3 py-1 text-[11px] font-semibold tracking-wider uppercase text-sky-300">
+                      {devInfinitePacks
+                        ? 'Pacotes Infinitos'
+                        : dailyAvailable
+                        ? 'Pacote Diário'
+                        : `Extra Semanal · ${WEEKLY_COIN_PACK_COST}`}
+                    </div>
+                    {devInfinitePacks && (
+                      <span className="rounded-md bg-amber-500/20 border border-amber-400/50 px-2 py-1 text-[10px] font-bold tracking-wider uppercase text-amber-300">
+                        DEV
+                      </span>
+                    )}
+                  </div>
 
-                <button
-                  type="button"
-                  aria-label="Próximo pacote"
-                  onClick={() => rotateCarousel(1)}
-                  className="absolute right-1 sm:right-8 z-40 w-9 h-9 rounded-lg bg-[#0D132B]/85 hover:bg-[#1B254F] border border-[#C89B3C]/45 flex items-center justify-center text-[#F6E2A5] cursor-pointer transition-colors"
-                >
-                  <ChevronRight className="w-5 h-5" />
-                </button>
-
-                {CAROUSEL_PACK_THEMES.map((theme, idx) => {
-                  const offset = getCarouselSignedOffset(idx, activePackIdx, CAROUSEL_PACK_THEMES.length);
-                  const isCenter = offset === 0;
-                  const absOffset = Math.abs(offset);
-                  const translateX = offset * (isMobile ? 92 : 155);
-                  const scale = isCenter ? 1 : absOffset === 1 ? 0.76 : 0.58;
-                  const rotateY = offset * -24;
-                  const zIndex = isCenter ? 30 : absOffset === 1 ? 20 : 10;
-                  const opacity = isCenter ? 1 : absOffset === 1 ? 0.68 : 0.32;
-                  const blurPx = isCenter ? 0 : absOffset === 1 ? 0.8 : 1.8;
-
-                  return (
-                    <motion.div
-                      key={theme.id}
-                      style={{ zIndex }}
-                      animate={{ x: translateX, scale, rotateY, opacity }}
-                      transition={{ type: 'spring', stiffness: 260, damping: 26 }}
-                      className="absolute"
+                  {/* 3D Floating Carousel — Protagonist Centerpiece */}
+                  <div
+                    onPointerDown={handleCarouselPointerDown}
+                    onPointerMove={handleCarouselPointerMove}
+                    onPointerUp={handleCarouselPointerUp}
+                    onPointerCancel={handleCarouselPointerUp}
+                    className="relative w-full h-[310px] sm:h-[385px] flex items-center justify-center perspective-1000 select-none touch-pan-y"
+                  >
+                    <button
+                      type="button"
+                      aria-label="Pacote anterior"
+                      onClick={() => rotateCarousel(-1)}
+                      className="absolute left-1 sm:left-4 z-40 w-9 h-9 rounded-lg bg-[#0D132B]/85 hover:bg-[#1B254F] border border-[#C89B3C]/45 flex items-center justify-center text-[#F6E2A5] cursor-pointer transition-colors"
                     >
-                      <motion.button
-                        type="button"
-                        aria-label={
-                          isCenter
-                            ? `Abrir pacote selecionado ${theme.label}`
-                            : `Selecionar ${theme.label}`
-                        }
-                        onClick={() => {
-                          if (carouselDragged.current) return;
-                          if (isCenter) {
-                            enterFocusMode(dailyAvailable ? 'daily' : 'coins');
-                          } else {
-                            soundFx.playCarouselTick();
-                            setActivePackIdx(idx);
-                          }
-                        }}
-                        animate={
-                          isCenter
-                            ? { y: [0, -10, 0], rotateZ: [-0.5, 0.5, -0.5] }
-                            : { y: 0, rotateZ: 0 }
-                        }
-                        transition={
-                          isCenter
-                            ? { duration: 3.4, repeat: Infinity, ease: 'easeInOut' }
-                            : { duration: 0.25 }
-                        }
-                        whileHover={isCenter ? { scale: 1.04 } : undefined}
-                        style={{
-                          filter: blurPx > 0 ? `blur(${blurPx}px) brightness(${isCenter ? 1 : 0.68})` : 'none',
-                          boxShadow: isCenter
-                            ? `0 22px 48px -12px rgba(0,0,0,0.88), 0 0 30px -4px ${theme.glowRgba}`
-                            : '0 12px 24px -10px rgba(0,0,0,0.75)',
-                        }}
-                        className="relative w-52 sm:w-64 aspect-[3/4] rounded-xl border-2 border-[#C89B3C]/85 bg-[#0B0F20] overflow-hidden cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F6E2A5]"
-                      >
-                        <CardCornerOrnaments color={theme.accentHex} size={17} />
-                        <img
-                          src="/assets/booster-pack.webp"
-                          alt={`Pacote PalHeimMon ${theme.label}`}
-                          referrerPolicy="no-referrer"
-                          draggable={false}
-                          className="w-full h-full object-cover pointer-events-none"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent pointer-events-none" />
+                      <ChevronLeft className="w-5 h-5" />
+                    </button>
 
-                        {isCenter && (
-                          <motion.div
-                            aria-hidden="true"
-                            animate={{ x: ['-130%', '220%'] }}
-                            transition={{ duration: 2.8, repeat: Infinity, repeatDelay: 1.4, ease: 'easeInOut' }}
-                            className="pointer-events-none absolute inset-y-0 w-1/3 -skew-x-12 bg-gradient-to-r from-transparent via-white/25 to-transparent"
-                          />
-                        )}
+                    <button
+                      type="button"
+                      aria-label="Próximo pacote"
+                      onClick={() => rotateCarousel(1)}
+                      className="absolute right-1 sm:right-4 z-40 w-9 h-9 rounded-lg bg-[#0D132B]/85 hover:bg-[#1B254F] border border-[#C89B3C]/45 flex items-center justify-center text-[#F6E2A5] cursor-pointer transition-colors"
+                    >
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
 
-                        <div className="absolute bottom-3 inset-x-3 text-center pointer-events-none">
-                          <p className="font-display text-xs sm:text-sm font-bold text-[#F6E2A5]">
-                            PALHEIMMON · T1
-                          </p>
-                        </div>
-                      </motion.button>
-                    </motion.div>
-                  );
-                })}
-              </div>
+                    {CAROUSEL_PACK_THEMES.map((theme, idx) => {
+                      const offset = getCarouselSignedOffset(idx, activePackIdx, CAROUSEL_PACK_THEMES.length);
+                      const isCenter = offset === 0;
+                      const absOffset = Math.abs(offset);
+                      const translateX = offset * (isMobile ? 86 : 138);
+                      const scale = isCenter ? 1 : absOffset === 1 ? 0.76 : 0.58;
+                      const rotateY = offset * -24;
+                      const zIndex = isCenter ? 30 : absOffset === 1 ? 20 : 10;
+                      const opacity = isCenter ? 1 : absOffset === 1 ? 0.68 : 0.32;
+                      const blurPx = isCenter ? 0 : absOffset === 1 ? 0.8 : 1.8;
 
-              {/* Clean Minimal Bottom Controls */}
-              <div className="flex flex-col items-center gap-3">
-                <button
-                  type="button"
-                  data-testid="open-selected-pack-btn"
-                  onClick={() => enterFocusMode(dailyAvailable ? 'daily' : 'coins')}
-                  className="min-h-[46px] rounded-lg bg-[#C89B3C] hover:bg-[#DFB24D] border border-[#F6E2A5]/65 text-[#070913] font-bold text-sm px-7 py-2.5 flex items-center gap-2 cursor-pointer transition-colors"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>{dailyAvailable ? 'Abrir Pacote' : `Abrir Extra (${WEEKLY_COIN_PACK_COST})`}</span>
-                </button>
+                      return (
+                        <motion.div
+                          key={theme.id}
+                          style={{ zIndex }}
+                          animate={{ x: translateX, scale, rotateY, opacity }}
+                          transition={{ type: 'spring', stiffness: 260, damping: 26 }}
+                          className="absolute"
+                        >
+                          <motion.button
+                            type="button"
+                            aria-label={
+                              isCenter
+                                ? `Abrir pacote selecionado ${theme.label}`
+                                : `Selecionar ${theme.label}`
+                            }
+                            onClick={() => {
+                              if (carouselDragged.current) return;
+                              if (isCenter) {
+                                enterFocusMode(dailyAvailable ? 'daily' : 'coins');
+                              } else {
+                                soundFx.playCarouselTick();
+                                setActivePackIdx(idx);
+                              }
+                            }}
+                            animate={
+                              isCenter
+                                ? { y: [0, -10, 0], rotateZ: [-0.5, 0.5, -0.5] }
+                                : { y: 0, rotateZ: 0 }
+                            }
+                            transition={
+                              isCenter
+                                ? { duration: 3.4, repeat: Infinity, ease: 'easeInOut' }
+                                : { duration: 0.25 }
+                            }
+                            whileHover={isCenter ? { scale: 1.04 } : undefined}
+                            style={{
+                              filter: blurPx > 0 ? `blur(${blurPx}px) brightness(${isCenter ? 1 : 0.68})` : 'none',
+                              boxShadow: isCenter
+                                ? `0 22px 48px -12px rgba(0,0,0,0.88), 0 0 30px -4px ${theme.glowRgba}`
+                                : '0 12px 24px -10px rgba(0,0,0,0.75)',
+                            }}
+                            className="relative w-48 sm:w-60 aspect-[3/4] rounded-xl border-2 border-[#C89B3C]/85 bg-[#0B0F20] overflow-hidden cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F6E2A5]"
+                          >
+                            <CardCornerOrnaments color={theme.accentHex} size={17} />
+                            <img
+                              src="/assets/booster-pack.webp"
+                              alt={`Pacote PalHeimMon ${theme.label}`}
+                              referrerPolicy="no-referrer"
+                              draggable={false}
+                              className="w-full h-full object-cover pointer-events-none"
+                            />
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent pointer-events-none" />
 
-                {PityDots}
-              </div>
-            </>
-          ) : (
-            /* COOLDOWN VIEW: Unobstructed dimmed/pulsing pack + clean translucent timer pill BELOW */
-            <div className="flex flex-col items-center justify-center gap-4">
-              <motion.div
-                animate={{ opacity: [0.68, 0.86, 0.68] }}
-                transition={{ duration: 3.2, repeat: Infinity, ease: 'easeInOut' }}
-                className="relative w-56 sm:w-68 aspect-[3/4] rounded-xl border-2 border-[#C89B3C]/60 bg-[#0B0F20] overflow-hidden shadow-2xl"
-              >
-                <CardCornerOrnaments color="#E5C16C" size={18} />
-                <img
-                  src="/assets/booster-pack.webp"
-                  alt="Pacote Booster PalHeimMon Temporada 1"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover grayscale-[45%] brightness-75"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent pointer-events-none" />
-                <div className="absolute bottom-3 inset-x-3 text-center">
-                  <p className="font-display text-xs sm:text-sm font-bold text-[#F6E2A5]/90">
-                    PALHEIMMON · T1
-                  </p>
+                            {isCenter && (
+                              <motion.div
+                                aria-hidden="true"
+                                animate={{ x: ['-130%', '220%'] }}
+                                transition={{ duration: 2.8, repeat: Infinity, repeatDelay: 1.4, ease: 'easeInOut' }}
+                                className="pointer-events-none absolute inset-y-0 w-1/3 -skew-x-12 bg-gradient-to-r from-transparent via-white/25 to-transparent"
+                              />
+                            )}
+
+                            <div className="absolute bottom-3 inset-x-3 text-center pointer-events-none">
+                              <p className="font-display text-xs sm:text-sm font-bold text-[#F6E2A5]">
+                                PALHEIMMON · T1
+                              </p>
+                            </div>
+                          </motion.button>
+                        </motion.div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Clean Minimal Bottom Controls */}
+                  <div className="flex flex-col items-center gap-3">
+                    <button
+                      type="button"
+                      data-testid="open-selected-pack-btn"
+                      onClick={() => enterFocusMode(dailyAvailable ? 'daily' : 'coins')}
+                      className="min-h-[46px] rounded-lg bg-[#C89B3C] hover:bg-[#DFB24D] border border-[#F6E2A5]/65 text-[#070913] font-bold text-sm px-7 py-2.5 flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      <span>{dailyAvailable ? 'Abrir Pacote' : `Abrir Extra (${WEEKLY_COIN_PACK_COST})`}</span>
+                    </button>
+
+                    {PityDots}
+                  </div>
+                </>
+              ) : (
+                /* COOLDOWN VIEW: Unobstructed dimmed/pulsing pack + clean translucent timer pill + soft edge fade toward Loja */
+                <div className="relative w-full rounded-xl py-4 pb-8 md:py-5 md:pr-8 flex flex-col items-center justify-center gap-4 overflow-hidden">
+                  {/* Soft edge gradient fade where the Shop entry begins */}
+                  <div
+                    aria-hidden="true"
+                    data-testid="cooldown-shop-fade"
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-b from-transparent via-[#080D1F]/70 to-[#0C132A]/95 md:inset-y-0 md:left-auto md:right-0 md:h-auto md:w-28 md:bg-gradient-to-r"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute bottom-0 inset-x-8 h-px bg-gradient-to-r from-transparent via-[#C89B3C]/45 to-transparent md:inset-x-auto md:right-0 md:inset-y-6 md:h-auto md:w-px md:bg-gradient-to-b"
+                  />
+
+                  <motion.div
+                    animate={{ opacity: [0.68, 0.86, 0.68] }}
+                    transition={{ duration: 3.2, repeat: Infinity, ease: 'easeInOut' }}
+                    className="relative z-10 w-52 sm:w-64 aspect-[3/4] rounded-xl border-2 border-[#C89B3C]/60 bg-[#0B0F20] overflow-hidden shadow-2xl"
+                  >
+                    <CardCornerOrnaments color="#E5C16C" size={18} />
+                    <img
+                      src="/assets/booster-pack.webp"
+                      alt="Pacote Booster PalHeimMon Temporada 1"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover grayscale-[45%] brightness-75"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent pointer-events-none" />
+                    <div className="absolute bottom-3 inset-x-3 text-center">
+                      <p className="font-display text-xs sm:text-sm font-bold text-[#F6E2A5]/90">
+                        PALHEIMMON · T1
+                      </p>
+                    </div>
+                  </motion.div>
+
+                  {/* Clean Translucent Countdown Pill BELOW the Pack Art */}
+                  <div
+                    data-testid="daily-pack-countdown-card"
+                    className="relative z-10 rounded-lg bg-[#0B1022]/80 backdrop-blur-md border border-sky-400/40 px-4 py-2 flex items-center gap-2.5"
+                  >
+                    <Clock className="w-4 h-4 text-sky-300 shrink-0" />
+                    <span className="font-mono-num text-lg font-bold tracking-wider text-sky-300">
+                      {dailyCountdown}
+                    </span>
+                  </div>
+
+                  <div className="relative z-10 flex flex-col items-center gap-1.5">
+                    {PityDots}
+                    {!weeklyPackAvailable && (
+                      <p className="text-[11px] font-mono-num text-slate-400">
+                        Extra semanal: {weeklyCooldownText}
+                      </p>
+                    )}
+                  </div>
                 </div>
-              </motion.div>
-
-              {/* Clean Translucent Countdown Pill BELOW the Pack Art */}
-              <div
-                data-testid="daily-pack-countdown-card"
-                className="rounded-lg bg-[#0B1022]/80 backdrop-blur-md border border-sky-400/40 px-4 py-2 flex items-center gap-2.5"
-              >
-                <Clock className="w-4 h-4 text-sky-300 shrink-0" />
-                <span className="font-mono-num text-lg font-bold tracking-wider text-sky-300">
-                  {dailyCountdown}
-                </span>
-              </div>
-
-              {PityDots}
-
-              {!weeklyPackAvailable && (
-                <p className="text-[11px] font-mono-num text-slate-400">
-                  Extra semanal: {weeklyCooldownText}
-                </p>
               )}
             </div>
-          )}
-        </div>
-      )}
+
+            {/* Dedicated Shop Entry Panel (NO showcase cards rendered on Pacotes screen) */}
+            {onEnterShop && (
+              <aside
+                aria-label="Entrada da Loja Diária"
+                data-testid="shop-entry-card"
+                className="relative w-full max-w-md mx-auto md:max-w-none rounded-xl bg-gradient-to-b from-[#111936]/95 via-[#0B1024]/95 to-[#080C1C] border border-[#C89B3C]/50 p-4 sm:p-5 shadow-[0_14px_34px_-14px_rgba(0,0,0,0.85)] flex flex-col gap-4"
+              >
+                <CardCornerOrnaments color="#E5C16C" size={14} />
+
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-lg bg-[#C89B3C]/15 border border-[#C89B3C]/45 flex items-center justify-center shrink-0">
+                    <Store className="w-5 h-5 text-[#F6E2A5]" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="font-display text-base font-bold text-[#F6E2A5] leading-tight">
+                      Loja Diária
+                    </h2>
+                    <p className="text-xs text-slate-300/85 mt-0.5">
+                      Vitrine de 4 cartas · Renova todo dia
+                    </p>
+                  </div>
+                </div>
+
+                {/* Short Summary Stats */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="rounded-lg bg-[#070B18]/85 border border-[#C89B3C]/30 px-2.5 py-2 flex items-center gap-2">
+                    <Coins className="w-4 h-4 text-[#E5C16C] shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-[10px] uppercase tracking-wider text-slate-400">Saldo</p>
+                      <p className="font-mono-num text-sm font-bold text-[#F6E2A5] leading-tight">
+                        {profile.coins}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg bg-[#070B18]/85 border border-[#C89B3C]/30 px-2.5 py-2 flex items-center gap-2">
+                    <ShoppingBag className="w-4 h-4 text-sky-300 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-[10px] uppercase tracking-wider text-slate-400">Hoje</p>
+                      <p className="font-mono-num text-sm font-bold text-slate-100 leading-tight">
+                        {dailyPurchasesUsed}/{dailyPurchasesLimit} hoje
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-slate-400 leading-snug px-0.5">
+                  {shopLoading
+                    ? 'Sincronizando vitrine...'
+                    : `Máximo de ${dailyPurchasesLimit} compra por dia (reseta junto com a vitrine).`}
+                </p>
+
+                <button
+                  type="button"
+                  data-testid="enter-shop-btn"
+                  onClick={onEnterShop}
+                  className="w-full min-h-[44px] rounded-lg bg-[#C89B3C] hover:bg-[#DFB24D] border border-[#F6E2A5]/70 text-[#070913] font-extrabold text-sm px-4 py-2.5 flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  <Store className="w-4 h-4" />
+                  <span>Entrar na Loja</span>
+                </button>
+              </aside>
+            )}
+          </div>
+        );
+      })()}
 
       {/* ============================================================
           STAGE 2: ZOOMED FOCUS MODE + HORIZONTAL TEAR WITH TENSION

@@ -65,7 +65,101 @@ export interface PvpHubPanelProps {
   onMatchReady: (room: PvpRoomRow) => void;
   onClearInvite?: () => void;
   onOpenRoomsCountChange?: (count: number) => void;
+  hidePlayerSummary?: boolean;
+  onPlayerSummaryChange?: (summary: { rank: number | null; winsPvp: number }) => void;
 }
+
+export interface PvpPlayerSummaryCardProps {
+  profile?: Pick<PlayerProfile, 'id' | 'displayName' | 'avatarUrl' | 'level' | 'winsPvp' | 'isTestAccount'>;
+  rank: number | null;
+  winsPvp: number;
+  pvpReconnectRoom: PvpRoomRow | null;
+  pvpReconnecting: boolean;
+  onReconnectMatch: (room: PvpRoomRow) => void;
+  className?: string;
+}
+
+export const PvpPlayerSummaryCard: React.FC<PvpPlayerSummaryCardProps> = ({
+  profile,
+  rank,
+  winsPvp,
+  pvpReconnectRoom,
+  pvpReconnecting,
+  onReconnectMatch,
+  className = '',
+}) => {
+  const playerName = profile?.displayName ?? 'Desafiante';
+
+  return (
+    <ArenaChamferPlate
+      shape="md"
+      tone="gold"
+      surface="default"
+      testId="pvp-player-summary"
+      className={className}
+      innerClassName="h-full p-3.5 sm:p-4 flex flex-col justify-center gap-3"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <PlayerAvatar
+            name={playerName}
+            avatarUrl={profile?.avatarUrl}
+            size="lg"
+            ringClassName="border-[#F6E2A5]/80"
+          />
+          <div className="min-w-0">
+            <p className="font-display text-sm sm:text-base font-bold text-[#F6E2A5] truncate">
+              {playerName}
+            </p>
+            <div className="flex items-center gap-2 flex-wrap mt-0.5">
+              <span
+                data-testid="pvp-player-rank-badge"
+                className={`text-xs font-bold whitespace-nowrap ${
+                  profile?.isTestAccount ? 'text-amber-300' : 'text-sky-300'
+                }`}
+              >
+                {profile?.isTestAccount
+                  ? 'Conta de testes · fora do ranking oficial'
+                  : rank !== null
+                  ? `#${rank} no Ranking`
+                  : 'Sem ranking ainda'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="text-right shrink-0 pl-3 border-l border-[#C89B3C]/25">
+          <p
+            data-testid="pvp-player-wins-count"
+            className="font-mono-num text-xl sm:text-2xl font-extrabold leading-none text-[#F6E2A5]"
+          >
+            {winsPvp}
+          </p>
+          <p className="text-[10px] uppercase tracking-wider font-bold text-slate-400 mt-0.5">
+            {winsPvp === 1 ? 'Vitória' : 'Vitórias'}
+          </p>
+        </div>
+      </div>
+
+      {pvpReconnectRoom && (
+        <button
+          type="button"
+          data-testid="arena-pvp-reconnect-btn"
+          disabled={pvpReconnecting}
+          onClick={() => onReconnectMatch(pvpReconnectRoom)}
+          className="arena-clip-chamfer-sm w-full min-h-[40px] bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
+        >
+          {pvpReconnecting ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <Swords className="w-4 h-4" />
+          )}
+          <span>Reconectar à Sala {pvpReconnectRoom.code}</span>
+        </button>
+      )}
+    </ArenaChamferPlate>
+  );
+};
 
 const PlayerAvatar: React.FC<{
   name: string;
@@ -161,6 +255,8 @@ export const PvpHubPanel: React.FC<PvpHubPanelProps> = ({
   onMatchReady,
   onClearInvite,
   onOpenRoomsCountChange,
+  hidePlayerSummary = false,
+  onPlayerSummaryChange,
 }) => {
   const [joinCode, setJoinCode] = useState('');
   const [isPublicRoom, setIsPublicRoom] = useState(true);
@@ -528,6 +624,11 @@ export const PvpHubPanel: React.FC<PvpHubPanelProps> = ({
     myId,
     profile?.winsPvp ?? 0
   );
+
+  useEffect(() => {
+    onPlayerSummaryChange?.({ rank: myRank, winsPvp: myWins });
+  }, [myRank, myWins, onPlayerSummaryChange]);
+
   const podium = ranking.slice(0, 3);
   const others = ranking.slice(3);
   const normalizedInvite = initialJoinCode ? normalizeRoomCode(initialJoinCode) : null;
@@ -536,77 +637,21 @@ export const PvpHubPanel: React.FC<PvpHubPanelProps> = ({
   return (
     <div
       data-testid="pvp-hub-panel"
-      className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 lg:gap-4 items-start"
+      className="grid grid-cols-1 lg:grid-cols-3 gap-3.5 lg:gap-4 items-start"
     >
-      {/* Coluna esquerda (no desktop): Resumo, Jogar PvP e Desafios ao Vivo */}
-      <div className="lg:col-span-5 space-y-3.5">
-      {/* (a) Resumo do Jogador no Topo */}
-      <ArenaChamferPlate
-        shape="md"
-        tone="gold"
-        surface="default"
-        testId="pvp-player-summary"
-        innerClassName="p-3.5 sm:p-4 space-y-3"
-      >
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <PlayerAvatar
-              name={playerName}
-              avatarUrl={profile?.avatarUrl}
-              size="lg"
-              ringClassName="border-[#F6E2A5]/80"
-            />
-            <div className="min-w-0">
-              <p className="font-display text-sm sm:text-base font-bold text-[#F6E2A5] truncate">
-                {playerName}
-              </p>
-              <div className="flex items-center gap-2 flex-wrap mt-0.5">
-                <span
-                  data-testid="pvp-player-rank-badge"
-                  className={`text-xs font-bold whitespace-nowrap ${
-                    profile?.isTestAccount ? 'text-amber-300' : 'text-sky-300'
-                  }`}
-                >
-                  {profile?.isTestAccount
-                    ? 'Conta de testes · fora do ranking oficial'
-                    : myRank !== null
-                    ? `#${myRank} no Ranking`
-                    : 'Sem ranking ainda'}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div className="text-right shrink-0 pl-2 border-l border-[#C89B3C]/25">
-            <p
-              data-testid="pvp-player-wins-count"
-              className="font-mono-num text-xl sm:text-2xl font-extrabold leading-none text-[#F6E2A5]"
-            >
-              {myWins}
-            </p>
-            <p className="text-[10px] uppercase tracking-wider font-bold text-slate-400 mt-0.5">
-              {myWins === 1 ? 'Vitória' : 'Vitórias'}
-            </p>
-          </div>
-        </div>
-
-        {pvpReconnectRoom && (
-          <button
-            type="button"
-            data-testid="arena-pvp-reconnect-btn"
-            disabled={pvpReconnecting}
-            onClick={() => onReconnectMatch(pvpReconnectRoom)}
-            className="arena-clip-chamfer-sm w-full min-h-[40px] bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
-          >
-            {pvpReconnecting ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Swords className="w-4 h-4" />
-            )}
-            <span>Reconectar à Sala {pvpReconnectRoom.code}</span>
-          </button>
-        )}
-      </ArenaChamferPlate>
+      {/* Coluna esquerda (no desktop): (opcionalmente) Resumo, Jogar PvP e Desafios ao Vivo */}
+      <div className="lg:col-span-1 space-y-4 min-w-0">
+      {/* (a) Resumo do Jogador no Topo (quando não promovido ao cabeçalho da Arena) */}
+      {!hidePlayerSummary && (
+        <PvpPlayerSummaryCard
+          profile={profile}
+          rank={myRank}
+          winsPvp={myWins}
+          pvpReconnectRoom={pvpReconnectRoom}
+          pvpReconnecting={pvpReconnecting}
+          onReconnectMatch={onReconnectMatch}
+        />
+      )}
 
       {/* (b) Jogar PvP: Criar Sala / Entrar com Código */}
       <ArenaChamferPlate
@@ -1066,7 +1111,7 @@ export const PvpHubPanel: React.FC<PvpHubPanelProps> = ({
       </div>
 
       {/* Coluna direita (no desktop): Ranking PvP e Últimos Duelos */}
-      <div className="lg:col-span-7 space-y-3.5">
+      <div className="lg:col-span-2 space-y-4 min-w-0">
       {/* (d) Ranking PvP (somente vitórias) */}
       <ArenaChamferPlate
         shape="md"

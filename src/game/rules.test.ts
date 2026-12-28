@@ -142,6 +142,36 @@ import {
   mergeLocalPveStageClear,
   normalizePveRounds,
 } from '../services/pveClears';
+import {
+  DAILY_MISSION_REWARD,
+  DAILY_SHOP_PURCHASE_LIMIT,
+  DAILY_SHOP_REROLL_LIMIT,
+  DAILY_SHOP_SECOND_REROLL_COST,
+  DAILY_SHOP_SLOT_COUNT,
+  SHOP_WEIGHT_BY_COST,
+  WEEKLY_MISSION_COIN_CAP,
+  WEEKLY_MISSION_REWARD,
+  buyLocalDailyShopCard,
+  claimLocalMission,
+  createEmptyLocalLedger,
+  devResetLocalDailyShop,
+  ensureLocalShopAndMissionsForDate,
+  generateDailyShopOffers,
+  getClaimableMissionCount,
+  getDailyShopRerollCost,
+  getMondayWeekKey,
+  getShopBucketWeight,
+  getShopCardPrice,
+  getShopEligiblePool,
+  getShopOfferPurchaseStatus,
+  getShopRerollStatus,
+  hasClaimableMission,
+  isCardEligibleForShop,
+  recordLocalBattleForMissions,
+  rerollLocalDailyShop,
+  toShopAndMissionsState,
+} from './shopMissions';
+import { mapShopAndMissionsRpcPayload } from '../services/shopMissions';
 import type { CardDefinition, PlayerProfile } from './types';
 
 function makeTestProfile(overrides: Partial<PlayerProfile> = {}): PlayerProfile {
@@ -4144,4 +4174,444 @@ test('Test accounts (is_test_account): hydration, serial sanitization, Creator c
   assert.equal(outcomeTest.unlockedCreatorSerial, undefined);
   assert.equal(outcomeTest.nextState.inventory[CREATOR_CARD_ID]?.serialNumber, undefined);
   assert.equal(outcomeTest.nextState.localCreatorSerialCounter, 1);
+});
+
+test('Shop pricing, weights, exclusions, and daily showcase generation enforce all rules', () => {
+  // Fixed prices by cost
+  assert.equal(getShopCardPrice(0), 30);
+  assert.equal(getShopCardPrice(1), 30);
+  assert.equal(getShopCardPrice(2), 50);
+  assert.equal(getShopCardPrice(3), 80);
+  assert.equal(getShopCardPrice(4), 120);
+  assert.equal(getShopCardPrice(5), 160);
+  assert.equal(getShopCardPrice(6), 160);
+
+  // Frequency weights by cost bucket
+  assert.equal(getShopBucketWeight(1), 35);
+  assert.equal(getShopBucketWeight(2), 30);
+  assert.equal(getShopBucketWeight(3), 20);
+  assert.equal(getShopBucketWeight(4), 10);
+  assert.equal(getShopBucketWeight(5), 5);
+  assert.equal(getShopBucketWeight(6), 5);
+  assert.deepEqual(SHOP_WEIGHT_BY_COST, { 1: 35, 2: 30, 3: 20, 4: 10, 5: 5 });
+
+  // Exclusive / numbered / mythic / pityOnly cards are excluded
+  const creator = INITIAL_CARDS.find((c) => c.id === CREATOR_CARD_ID)!;
+  const amizade = INITIAL_CARDS.find((c) => c.id === AMIZADE_CARD_ID)!;
+  assert.equal(isCardEligibleForShop(creator), false);
+  assert.equal(isCardEligibleForShop(amizade), false);
+
+  const pool = getShopEligiblePool(INITIAL_CARDS);
+  assert.equal(pool.some((c) => c.id === CREATOR_CARD_ID), false);
+  assert.equal(pool.some((c) => c.id === AMIZADE_CARD_ID), false);
+  assert.equal(pool.some((c) => c.isPromo || c.rarity === 'mitica' || c.pityOnly), false);
+
+  // Always 4 distinct card IDs in showcase and cheaper cards appear far more often than cost 4/5+
+  const costCounts: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+  const rng = createSeededRng(424242);
+  const runs = 1500;
+  for (let i = 0; i < runs; i += 1) {
+    const offers = generateDailyShopOffers(INITIAL_CARDS, rng);
+    assert.equal(offers.length, DAILY_SHOP_SLOT_COUNT);
+    const uniqueIds = new Set(offers.map((o) => o.cardId));
+    assert.equal(uniqueIds.size, DAILY_SHOP_SLOT_COUNT, 'Showcase must never repeat a card ID');
+    for (const offer of offers) {
+      assert.notEqual(offer.cardId, CREATOR_CARD_ID);
+      assert.notEqual(offer.cardId, AMIZADE_CARD_ID);
+      const card = INITIAL_CARDS.find((c) => c.id === offer.cardId)!;
+      assert.equal(offer.priceCoins, getShopCardPrice(card.cost));
+      const bucket = Math.min(5, Math.max(1, card.cost));
+      costCounts[bucket] += 1;
+    }
+  }
+  assert.ok(costCounts[1] > costCounts[4], `Cost 1 (${costCounts[1]}) must appear more often than Cost 4 (${costCounts[4]})`);
+  assert.ok(costCounts[1] > costCounts[5], `Cost 1 (${costCounts[1]}) must appear more often than Cost 5+ (${costCounts[5]})`);
+  assert.ok(costCounts[2] > costCounts[4], `Cost 2 (${costCounts[2]}) must appear more often than Cost 4 (${costCounts[4]})`);
+  assert.ok(costCounts[3] > costCounts[5], `Cost 3 (${costCounts[3]}) must appear more often than Cost 5+ (${costCounts[5]})`);
+});
+
+test('Shop daily 1/1 purchase cap, daily persistence/reset, Monday week key, and status states work cleanly', () => {
+  // Monday, Wednesday, Sunday of same ISO week all share Monday key 2026-12-28
+  assert.equal(getMondayWeekKey(new Date(2026, 11, 28, 10, 0)), '2026-12-28'); // Mon
+  assert.equal(getMondayWeekKey(new Date(2026, 11, 30, 15, 0)), '2026-12-28'); // Wed
+  assert.equal(getMondayWeekKey(new Date(2027, 0, 3, 23, 59)), '2026-12-28'); // Sun
+  assert.equal(getMondayWeekKey(new Date(2027, 0, 4, 0, 1)), '2027-01-04'); // Next Mon
+
+  const mon = new Date(2026, 11, 28, 12, 0);
+  const tue = new Date(2026, 11, 29, 12, 0);
+  const rng = createSeededRng(777);
+
+  let ledger = ensureLocalShopAndMissionsForDate(createEmptyLocalLedger(mon), INITIAL_CARDS, mon, rng);
+  assert.equal(ledger.offers.length, 4);
+  const mondayOfferIds = ledger.offers.map((o) => o.cardId);
+
+  // Same day keeps the exact same showcase
+  const sameDayLedger = ensureLocalShopAndMissionsForDate(ledger, INITIAL_CARDS, new Date(2026, 11, 28, 22, 0), rng);
+  assert.deepEqual(sameDayLedger.offers.map((o) => o.cardId), mondayOfferIds);
+
+  // Insufficient coins state
+  assert.equal(
+    getShopOfferPurchaseStatus({
+      offer: ledger.offers[0],
+      coins: 0,
+      dailyPurchasesUsed: 0,
+      dailyPurchasesLimit: DAILY_SHOP_PURCHASE_LIMIT,
+    }),
+    'insufficient_coins'
+  );
+
+  // Buy 1st card on Monday — reaches 1/1 daily limit
+  let coins = 1000;
+  const buy1 = buyLocalDailyShopCard(ledger, coins, ledger.offers[0].cardId, mon);
+  assert.equal(buy1.error, undefined);
+  assert.equal(buy1.nextLedger.dailyPurchasesUsed, 1);
+  assert.equal(buy1.nextCoins, coins - ledger.offers[0].priceCoins);
+  assert.equal(buy1.nextLedger.offers[0].purchased, true);
+  assert.equal(
+    getShopOfferPurchaseStatus({
+      offer: buy1.nextLedger.offers[0],
+      coins: buy1.nextCoins,
+      dailyPurchasesUsed: 1,
+    }),
+    'purchased'
+  );
+  ledger = buy1.nextLedger;
+  coins = buy1.nextCoins;
+
+  // Duplicate buy of same card blocked by daily 1/1 cap
+  const dupBuy = buyLocalDailyShopCard(ledger, coins, ledger.offers[0].cardId, mon);
+  assert.ok(dupBuy.error);
+  assert.equal(dupBuy.errorCode, 'limite_diario_atingido');
+  assert.equal(dupBuy.nextCoins, coins);
+
+  // 2nd card on the same day blocked by daily 1/1 cap even with plenty of coins
+  const buy2SameDay = buyLocalDailyShopCard(ledger, coins, ledger.offers[1].cardId, mon);
+  assert.ok(buy2SameDay.error);
+  assert.equal(buy2SameDay.errorCode, 'limite_diario_atingido');
+  assert.equal(buy2SameDay.nextCoins, coins);
+  assert.equal(
+    getShopOfferPurchaseStatus({
+      offer: ledger.offers[1],
+      coins: 9999,
+      dailyPurchasesUsed: ledger.dailyPurchasesUsed,
+    }),
+    'daily_limit'
+  );
+
+  // Next day (Tuesday) resets daily purchase counter to 0 along with showcase
+  ledger = ensureLocalShopAndMissionsForDate(ledger, INITIAL_CARDS, tue, rng);
+  assert.equal(ledger.dailyPurchasesUsed, 0);
+  const buyTue = buyLocalDailyShopCard(ledger, coins, ledger.offers[0].cardId, tue);
+  assert.equal(buyTue.error, undefined);
+  assert.equal(buyTue.nextLedger.dailyPurchasesUsed, 1);
+  ledger = buyTue.nextLedger;
+  coins = buyTue.nextCoins;
+
+  // 2nd purchase on Tuesday blocked again by daily 1/1 cap
+  const buyTueBlocked = buyLocalDailyShopCard(ledger, coins, ledger.offers[1].cardId, tue);
+  assert.ok(buyTueBlocked.error);
+  assert.equal(buyTueBlocked.errorCode, 'limite_diario_atingido');
+  assert.equal(buyTueBlocked.nextCoins, coins);
+  assert.equal(
+    getShopOfferPurchaseStatus({
+      offer: ledger.offers[1],
+      coins: 9999,
+      dailyPurchasesUsed: ledger.dailyPurchasesUsed,
+    }),
+    'daily_limit'
+  );
+});
+
+test('Missions enforce daily (+10), weekly (+40), anti-inflation lock, and 110 coins/week hard cap', () => {
+  assert.equal(DAILY_MISSION_REWARD * 7 + WEEKLY_MISSION_REWARD, WEEKLY_MISSION_COIN_CAP);
+  assert.equal(WEEKLY_MISSION_COIN_CAP, 110);
+
+  let ledger = createEmptyLocalLedger(new Date(2026, 11, 28, 10, 0)); // Monday
+  let coins = 100;
+
+  // Play all 7 days of the week (2 PvE matches each day — winning)
+  for (let dayOffset = 0; dayOffset < 7; dayOffset += 1) {
+    const dayDate = new Date(2026, 11, 28 + dayOffset, 12, 0);
+    ledger = ensureLocalShopAndMissionsForDate(ledger, INITIAL_CARDS, dayDate, createSeededRng(10 + dayOffset));
+
+    // Before playing PvE, daily mission cannot be claimed
+    const beforeClaim = claimLocalMission(ledger, coins, 'daily', dayDate);
+    assert.ok(beforeClaim.error);
+
+    ledger = recordLocalBattleForMissions(ledger, { mode: 'pve', won: true }, dayDate);
+    ledger = recordLocalBattleForMissions(ledger, { mode: 'pve', won: true }, dayDate);
+
+    const view = toShopAndMissionsState(ledger, dayDate);
+    assert.equal(hasClaimableMission(view), true);
+    assert.equal(getClaimableMissionCount(view), dayOffset === 1 ? 2 : 1);
+
+    const dailyClaim = claimLocalMission(ledger, coins, 'daily', dayDate);
+    assert.equal(dailyClaim.error, undefined);
+    assert.equal(dailyClaim.rewardCoins, 10);
+    ledger = dailyClaim.nextLedger;
+    coins = dailyClaim.nextCoins;
+
+    // Anti-inflation: claiming daily a 2nd time on the same day is blocked
+    const dupDaily = claimLocalMission(ledger, coins, 'daily', dayDate);
+    assert.ok(dupDaily.error);
+    assert.equal(dupDaily.nextCoins, coins);
+
+    // Weekly mission unlocks at 3 wins (dayOffset === 1 -> 4 wins)
+    if (dayOffset === 1) {
+      const weeklyClaim = claimLocalMission(ledger, coins, 'weekly', dayDate);
+      assert.equal(weeklyClaim.error, undefined);
+      assert.equal(weeklyClaim.rewardCoins, 40);
+      ledger = weeklyClaim.nextLedger;
+      coins = weeklyClaim.nextCoins;
+
+      // Anti-inflation: claiming weekly a 2nd time in the same week is blocked
+      const dupWeekly = claimLocalMission(ledger, coins, 'weekly', dayDate);
+      assert.ok(dupWeekly.error);
+      assert.equal(dupWeekly.nextCoins, coins);
+    }
+  }
+
+  assert.equal(ledger.weeklyMissionCoinsEarned, 110);
+  assert.equal(coins, 210); // 100 start + 7*10 + 40
+});
+
+test('mapShopAndMissionsRpcPayload safely parses RPC payload and deduplicates offers', () => {
+  const parsed = mapShopAndMissionsRpcPayload({
+    day_key: '2026-12-28',
+    week_key: '2026-12-28',
+    coins: 140,
+    daily_purchases_used: 1,
+    daily_purchases_limit: 1,
+    weekly_mission_coins_earned: 50,
+    weekly_mission_coins_cap: 110,
+    offers: [
+      { slot_index: 1, card_id: 'davisao_t1', price_coins: 50, purchased: false },
+      { slot_index: 0, card_id: 'renan_sousa_t1', price_coins: 30, purchased: true },
+      { slot_index: 2, card_id: 'davisao_t1', price_coins: 50, purchased: false },
+    ],
+    missions: {
+      daily: { type: 'daily', period_key: '2026-12-28', progress: 1, target: 1, reward_coins: 10, completed: true, claimed: false },
+      weekly: { type: 'weekly', period_key: '2026-12-28', progress: 2, target: 3, reward_coins: 40, completed: false, claimed: false },
+    },
+  });
+
+  assert.ok(parsed);
+  assert.equal(parsed.coins, 140);
+  assert.equal(parsed.state.dailyPurchasesUsed, 1);
+  assert.equal(parsed.state.dailyPurchasesLimit, 1);
+  assert.equal(parsed.state.weeklyMissionCoinsEarned, 50);
+  assert.equal(parsed.state.offers.length, 2);
+  assert.equal(parsed.state.offers[0].cardId, 'renan_sousa_t1');
+  assert.equal(parsed.state.offers[0].purchased, true);
+  assert.equal(parsed.state.missions.daily.completed, true);
+  assert.equal(parsed.state.missions.daily.claimed, false);
+  assert.equal(parsed.state.missions.weekly.progress, 2);
+  assert.equal(hasClaimableMission(parsed.state), true);
+  assert.equal(getClaimableMissionCount(parsed.state), 1);
+
+  assert.equal(mapShopAndMissionsRpcPayload(null), null);
+  assert.equal(mapShopAndMissionsRpcPayload({}), null);
+});
+
+test('Shop reroll enforces hybrid rule (1st free, 2nd 15 coins, max 2/day), daily reset, and never resets daily 1/1 purchase lock', () => {
+  assert.equal(DAILY_SHOP_REROLL_LIMIT, 2);
+  assert.equal(DAILY_SHOP_SECOND_REROLL_COST, 15);
+
+  // Cost curve
+  assert.equal(getDailyShopRerollCost(0), 0);
+  assert.equal(getDailyShopRerollCost(1), 15);
+  assert.equal(getDailyShopRerollCost(2), null);
+  assert.equal(getDailyShopRerollCost(5), null);
+
+  // UI status states
+  assert.equal(getShopRerollStatus({ dailyRerollsUsed: 0, coins: 0 }), 'free');
+  assert.equal(getShopRerollStatus({ dailyRerollsUsed: 1, coins: 15 }), 'paid_available');
+  assert.equal(getShopRerollStatus({ dailyRerollsUsed: 1, coins: 14 }), 'insufficient_coins');
+  assert.equal(getShopRerollStatus({ dailyRerollsUsed: 2, coins: 999 }), 'limit_reached');
+
+  const mon = new Date(2026, 11, 28, 12, 0);
+  const tue = new Date(2026, 11, 29, 12, 0);
+  const rng = createSeededRng(991122);
+
+  let ledger = ensureLocalShopAndMissionsForDate(
+    createEmptyLocalLedger(mon),
+    INITIAL_CARDS,
+    mon,
+    rng
+  );
+  let coins = 1000;
+
+  // Buy the daily card (1/1) before rerolling
+  const buy1 = buyLocalDailyShopCard(ledger, coins, ledger.offers[0].cardId, mon);
+  assert.equal(buy1.error, undefined);
+  ledger = buy1.nextLedger;
+  coins = buy1.nextCoins;
+  assert.equal(ledger.dailyPurchasesUsed, 1);
+
+  // 1st reroll of the day: FREE (0 coins), preserves dailyPurchasesUsed (1/1)
+  const reroll1 = rerollLocalDailyShop(ledger, 0, INITIAL_CARDS, mon, rng);
+  assert.equal(reroll1.error, undefined);
+  assert.equal(reroll1.rerollCost, 0);
+  assert.equal(reroll1.nextCoins, 0);
+  assert.equal(reroll1.nextLedger.dailyRerollsUsed, 1);
+  assert.equal(reroll1.nextLedger.dailyPurchasesUsed, 1);
+  assert.equal(reroll1.nextLedger.offers.length, DAILY_SHOP_SLOT_COUNT);
+  assert.equal(new Set(reroll1.nextLedger.offers.map((o) => o.cardId)).size, DAILY_SHOP_SLOT_COUNT);
+  for (const offer of reroll1.nextLedger.offers) {
+    assert.notEqual(offer.cardId, CREATOR_CARD_ID);
+    assert.notEqual(offer.cardId, AMIZADE_CARD_ID);
+  }
+  ledger = reroll1.nextLedger;
+
+  // Buying after free reroll stays blocked (1/1)
+  const blockedAfterReroll1 = buyLocalDailyShopCard(ledger, coins, ledger.offers[0].cardId, mon);
+  assert.equal(blockedAfterReroll1.errorCode, 'limite_diario_atingido');
+  assert.equal(blockedAfterReroll1.nextCoins, coins);
+
+  // 2nd reroll with insufficient balance (< 15 coins) fails cleanly
+  const prevOfferIds = ledger.offers.map((o) => o.cardId);
+  const reroll2Fail = rerollLocalDailyShop(ledger, 14, INITIAL_CARDS, mon, rng);
+  assert.equal(reroll2Fail.errorCode, 'saldo_insuficiente');
+  assert.equal(reroll2Fail.nextCoins, 14);
+  assert.equal(reroll2Fail.nextLedger.dailyRerollsUsed, 1);
+  assert.deepEqual(reroll2Fail.nextLedger.offers.map((o) => o.cardId), prevOfferIds);
+
+  // 2nd reroll with sufficient balance debits exactly 15 coins and preserves dailyPurchasesUsed (1/1)
+  const reroll2Ok = rerollLocalDailyShop(ledger, coins, INITIAL_CARDS, mon, rng);
+  assert.equal(reroll2Ok.error, undefined);
+  assert.equal(reroll2Ok.rerollCost, 15);
+  assert.equal(reroll2Ok.nextCoins, coins - 15);
+  assert.equal(reroll2Ok.nextLedger.dailyRerollsUsed, 2);
+  assert.equal(reroll2Ok.nextLedger.dailyPurchasesUsed, 1);
+  assert.equal(reroll2Ok.nextLedger.offers.length, DAILY_SHOP_SLOT_COUNT);
+  assert.equal(new Set(reroll2Ok.nextLedger.offers.map((o) => o.cardId)).size, DAILY_SHOP_SLOT_COUNT);
+  ledger = reroll2Ok.nextLedger;
+  coins = reroll2Ok.nextCoins;
+
+  // Buying after paid reroll stays blocked (1/1)
+  const blockedAfterReroll2 = buyLocalDailyShopCard(ledger, coins, ledger.offers[0].cardId, mon);
+  assert.equal(blockedAfterReroll2.errorCode, 'limite_diario_atingido');
+  assert.equal(blockedAfterReroll2.nextCoins, coins);
+
+  // 3rd reroll on the same day is blocked by hard daily cap
+  const lockedOfferIds = ledger.offers.map((o) => o.cardId);
+  const reroll3 = rerollLocalDailyShop(ledger, coins, INITIAL_CARDS, mon, rng);
+  assert.equal(reroll3.errorCode, 'limite_diario_atingido');
+  assert.equal(reroll3.nextCoins, coins);
+  assert.equal(reroll3.nextLedger.dailyRerollsUsed, 2);
+  assert.deepEqual(reroll3.nextLedger.offers.map((o) => o.cardId), lockedOfferIds);
+
+  // Next day resets both dailyRerollsUsed and dailyPurchasesUsed to 0
+  const nextDayLedger = ensureLocalShopAndMissionsForDate(ledger, INITIAL_CARDS, tue, rng);
+  assert.equal(nextDayLedger.dailyRerollsUsed, 0);
+  assert.equal(nextDayLedger.dailyPurchasesUsed, 0);
+
+  const nextDayReroll = rerollLocalDailyShop(nextDayLedger, coins, INITIAL_CARDS, tue, rng);
+  assert.equal(nextDayReroll.error, undefined);
+  assert.equal(nextDayReroll.rerollCost, 0);
+  assert.equal(nextDayReroll.nextLedger.dailyRerollsUsed, 1);
+  assert.equal(nextDayReroll.nextLedger.dailyPurchasesUsed, 0);
+  assert.equal(toShopAndMissionsState(nextDayReroll.nextLedger, tue).dailyRerollsUsed, 1);
+  assert.equal(toShopAndMissionsState(nextDayReroll.nextLedger, tue).dailyRerollsLimit, 2);
+
+  // On the new day, 1 purchase is allowed again
+  const nextDayBuy = buyLocalDailyShopCard(
+    nextDayReroll.nextLedger,
+    nextDayReroll.nextCoins,
+    nextDayReroll.nextLedger.offers[0].cardId,
+    tue
+  );
+  assert.equal(nextDayBuy.error, undefined);
+  assert.equal(nextDayBuy.nextLedger.dailyPurchasesUsed, 1);
+
+  // RPC payload mapping parses daily_rerolls_used / limit and safely defaults when omitted
+  const withReroll = mapShopAndMissionsRpcPayload({
+    day_key: '2026-12-28',
+    week_key: '2026-12-28',
+    coins: 50,
+    daily_rerolls_used: 1,
+    daily_rerolls_limit: 2,
+    offers: [],
+    missions: {},
+  });
+  assert.ok(withReroll);
+  assert.equal(withReroll.state.dailyRerollsUsed, 1);
+  assert.equal(withReroll.state.dailyRerollsLimit, 2);
+
+  const withoutReroll = mapShopAndMissionsRpcPayload({
+    day_key: '2026-12-28',
+    week_key: '2026-12-28',
+    coins: 50,
+    offers: [],
+    missions: {},
+  });
+  assert.ok(withoutReroll);
+  assert.equal(withoutReroll.state.dailyRerollsUsed, 0);
+  assert.equal(withoutReroll.state.dailyRerollsLimit, 2);
+});
+
+test('devResetLocalDailyShop handles rerolls, purchase, showcase, and all modes accurately', () => {
+  const day = new Date(2026, 11, 28, 12, 0);
+  const rng = createSeededRng(123456);
+
+  let ledger = ensureLocalShopAndMissionsForDate(
+    createEmptyLocalLedger(day),
+    INITIAL_CARDS,
+    day,
+    rng
+  );
+  ledger = recordLocalBattleForMissions(ledger, { mode: 'pve', won: true }, day);
+
+  // Use 1 purchase (1/1) and 2 rerolls (2/2)
+  const r1 = rerollLocalDailyShop(ledger, 500, INITIAL_CARDS, day, rng);
+  ledger = r1.nextLedger;
+  const r2 = rerollLocalDailyShop(ledger, r1.nextCoins, INITIAL_CARDS, day, rng);
+  ledger = r2.nextLedger;
+  const b1 = buyLocalDailyShopCard(ledger, r2.nextCoins, ledger.offers[0].cardId, day);
+  assert.equal(b1.error, undefined);
+  ledger = b1.nextLedger;
+
+  assert.equal(ledger.dailyRerollsUsed, 2);
+  assert.equal(ledger.dailyPurchasesUsed, 1);
+  assert.equal(ledger.offers[0].purchased, true);
+  assert.equal(ledger.dailyPvePlayed, 1);
+
+  const originalOfferIds = ledger.offers.map((o) => o.cardId);
+
+  // mode: rerolls -> only resets rerolls to 0
+  const afterRerolls = devResetLocalDailyShop(ledger, INITIAL_CARDS, 'rerolls', day, rng);
+  assert.equal(afterRerolls.dailyRerollsUsed, 0);
+  assert.equal(afterRerolls.dailyPurchasesUsed, 1);
+  assert.equal(afterRerolls.offers[0].purchased, true);
+  assert.deepEqual(afterRerolls.offers.map((o) => o.cardId), originalOfferIds);
+  assert.equal(afterRerolls.dailyPvePlayed, 1);
+
+  // mode: purchase -> only resets purchase to 0 and unmarks purchased offers
+  const afterPurchase = devResetLocalDailyShop(ledger, INITIAL_CARDS, 'purchase', day, rng);
+  assert.equal(afterPurchase.dailyPurchasesUsed, 0);
+  assert.equal(afterPurchase.offers.every((o) => !o.purchased), true);
+  assert.equal(afterPurchase.dailyRerollsUsed, 2);
+  assert.deepEqual(afterPurchase.offers.map((o) => o.cardId), originalOfferIds);
+  assert.equal(afterPurchase.dailyPvePlayed, 1);
+
+  // mode: showcase -> draws 4 distinct eligible cards without touching rerolls/purchase counts
+  const afterShowcase = devResetLocalDailyShop(ledger, INITIAL_CARDS, 'showcase', day, rng);
+  assert.equal(afterShowcase.offers.length, DAILY_SHOP_SLOT_COUNT);
+  assert.equal(new Set(afterShowcase.offers.map((o) => o.cardId)).size, DAILY_SHOP_SLOT_COUNT);
+  assert.equal(afterShowcase.dailyRerollsUsed, 2);
+  assert.equal(afterShowcase.dailyPurchasesUsed, 1);
+  assert.equal(afterShowcase.dailyPvePlayed, 1);
+
+  // mode: all -> resets rerolls (0/2), purchase (0/1), and draws a new showcase
+  const afterAll = devResetLocalDailyShop(ledger, INITIAL_CARDS, 'all', day, rng);
+  assert.equal(afterAll.dailyRerollsUsed, 0);
+  assert.equal(afterAll.dailyPurchasesUsed, 0);
+  assert.equal(afterAll.offers.length, DAILY_SHOP_SLOT_COUNT);
+  assert.equal(new Set(afterAll.offers.map((o) => o.cardId)).size, DAILY_SHOP_SLOT_COUNT);
+  assert.equal(afterAll.offers.every((o) => !o.purchased), true);
+  assert.equal(afterAll.dailyPvePlayed, 1);
+  for (const offer of afterAll.offers) {
+    assert.notEqual(offer.cardId, CREATOR_CARD_ID);
+    assert.notEqual(offer.cardId, AMIZADE_CARD_ID);
+  }
 });

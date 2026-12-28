@@ -8,9 +8,12 @@ import {
   LogIn,
   LogOut,
   PackageOpen,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
+  ShoppingBag,
   Sparkles,
+  Store,
   Swords,
   Trophy,
   Unlock,
@@ -18,6 +21,7 @@ import {
 } from 'lucide-react';
 import { OPPONENT_PRESETS } from '../game/cards';
 import type { SavedDeck } from '../game/decks';
+import type { DevShopResetMode } from '../game/shopMissions';
 import type { PlayerProfile } from '../game/types';
 import { isSupabaseConfigured, signInWithGoogle, signOutSupabase } from '../services/supabase';
 import { canUseDevCheats, DEFAULT_DEV_FLAGS, type DevFlags } from '../services/repository';
@@ -45,6 +49,7 @@ interface ProfileAdminViewProps {
   onDevAddCoins: (amount: number) => void;
   onDevUnlockDailyPack: () => void;
   onDevResetPveFirstClear: () => void;
+  onDevResetDailyShop?: (mode: DevShopResetMode) => Promise<{ ok: boolean; message: string }>;
   onResetLocal: () => void;
 }
 
@@ -58,12 +63,18 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
   onDevAddCoins,
   onDevUnlockDailyPack,
   onDevResetPveFirstClear,
+  onDevResetDailyShop,
   onResetLocal,
 }) => {
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState<'signin' | 'signout' | null>(null);
   const [includeCreatorPromo, setIncludeCreatorPromo] = useState(false);
   const [devFeedback, setDevFeedback] = useState<string | null>(null);
+  const [shopResetBusyMode, setShopResetBusyMode] = useState<DevShopResetMode | null>(null);
+  const [shopResetFeedback, setShopResetFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [confirmingResetLocal, setConfirmingResetLocal] = useState(false);
 
@@ -126,6 +137,124 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
     setDevFeedback(msg);
     setTimeout(() => setDevFeedback(null), 3000);
   };
+
+  const handleTriggerShopReset = async (mode: DevShopResetMode) => {
+    if (!onDevResetDailyShop || !profile.isTestAccount || shopResetBusyMode !== null) return;
+    setShopResetBusyMode(mode);
+    setShopResetFeedback(null);
+    try {
+      const res = await onDevResetDailyShop(mode);
+      setShopResetFeedback({
+        type: res.ok ? 'success' : 'error',
+        message: res.message,
+      });
+    } catch (err) {
+      setShopResetFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Erro ao resetar a Loja Diária.',
+      });
+    } finally {
+      setShopResetBusyMode(null);
+    }
+  };
+
+  const canShowTestAccountShopReset =
+    Boolean(profile.isTestAccount) && Boolean(onDevResetDailyShop);
+
+  const devDailyShopSection = canShowTestAccountShopReset ? (
+    <div
+      data-testid="dev-daily-shop-section"
+      className="pt-3.5 border-t border-amber-500/25 space-y-2.5"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <Store className="w-4 h-4 text-amber-300 shrink-0" />
+          <h3 className="text-xs font-bold uppercase tracking-wider text-amber-200 truncate">
+            Loja Diária (Dev)
+          </h3>
+        </div>
+        <span className="text-[10px] font-mono-num text-amber-300/80 shrink-0">
+          is_test_account
+        </span>
+      </div>
+
+      {shopResetFeedback && (
+        <div
+          role={shopResetFeedback.type === 'error' ? 'alert' : 'status'}
+          data-testid="dev-daily-shop-feedback"
+          className={`rounded-lg border px-3 py-2 text-[11px] font-medium ${
+            shopResetFeedback.type === 'success'
+              ? 'bg-emerald-950/45 border-emerald-500/45 text-emerald-200'
+              : 'bg-rose-950/50 border-rose-500/50 text-rose-200'
+          }`}
+        >
+          {shopResetFeedback.message}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <button
+          type="button"
+          data-testid="dev-shop-reset-all"
+          disabled={shopResetBusyMode !== null}
+          onClick={() => void handleTriggerShopReset('all')}
+          className="min-h-[40px] rounded-lg px-3 bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-60 disabled:cursor-not-allowed border border-amber-400/55 text-[#F6E2A5] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+        >
+          {shopResetBusyMode === 'all' ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300 shrink-0" />
+          ) : (
+            <RotateCcw className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+          )}
+          <span>Resetar Loja (Tudo)</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="dev-shop-reset-purchase"
+          disabled={shopResetBusyMode !== null}
+          onClick={() => void handleTriggerShopReset('purchase')}
+          className="min-h-[40px] rounded-lg px-3 bg-[#101833] hover:bg-[#19244A] disabled:opacity-60 disabled:cursor-not-allowed border border-slate-700 hover:border-emerald-400/50 text-emerald-200 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+        >
+          {shopResetBusyMode === 'purchase' ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-300 shrink-0" />
+          ) : (
+            <ShoppingBag className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+          )}
+          <span>Liberar Compra (0/1)</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="dev-shop-reset-rerolls"
+          disabled={shopResetBusyMode !== null}
+          onClick={() => void handleTriggerShopReset('rerolls')}
+          className="min-h-[40px] rounded-lg px-3 bg-[#101833] hover:bg-[#19244A] disabled:opacity-60 disabled:cursor-not-allowed border border-slate-700 hover:border-sky-400/50 text-sky-200 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+        >
+          {shopResetBusyMode === 'rerolls' ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-300 shrink-0" />
+          ) : (
+            <RefreshCw className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+          )}
+          <span>Zerar Renovações (0/2)</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="dev-shop-reset-showcase"
+          disabled={shopResetBusyMode !== null}
+          onClick={() => void handleTriggerShopReset('showcase')}
+          className="min-h-[40px] rounded-lg px-3 bg-[#101833] hover:bg-[#19244A] disabled:opacity-60 disabled:cursor-not-allowed border border-slate-700 hover:border-[#C89B3C]/60 text-[#F6E2A5] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+        >
+          {shopResetBusyMode === 'showcase' ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E5C16C] shrink-0" />
+          ) : (
+            <Sparkles className="w-3.5 h-3.5 text-[#E5C16C] shrink-0" />
+          )}
+          <span>Nova Vitrine</span>
+        </button>
+      </div>
+    </div>
+  ) : null;
 
   const handleGoogleSignIn = async () => {
     setAuthError(null);
@@ -636,7 +765,29 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
             </button>
           </div>
 
+          {devDailyShopSection}
+
           {resetLocalSection}
+        </div>
+      )}
+
+      {/* Dedicated Loja Diária (Dev) card when account is is_test_account but full Dev panel is hidden */}
+      {!canShowDevPanel && canShowTestAccountShopReset && (
+        <div
+          data-testid="dev-shop-only-panel"
+          className="rounded-xl bg-[#0C1124] border border-amber-500/35 p-4 sm:p-5 space-y-3"
+        >
+          <div className="flex items-center gap-2">
+            <Wrench className="w-4 h-4 text-amber-300 shrink-0" />
+            <h2 className="font-display text-sm sm:text-base font-bold text-[#F6E2A5]">
+              Painel de Dev
+            </h2>
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-[10px] font-bold tracking-wider uppercase text-amber-300 shrink-0">
+              CONTA DE TESTE
+            </span>
+          </div>
+
+          {devDailyShopSection}
         </div>
       )}
 
@@ -653,7 +804,29 @@ export const ProfileAdminView: React.FC<ProfileAdminViewProps> = ({
             </h2>
           </div>
 
+          {devDailyShopSection}
+
           {resetLocalSection}
+        </div>
+      )}
+
+      {/* Dedicated Loja Diária (Dev) card when account is is_test_account but full Dev panel is hidden */}
+      {!canShowDevPanel && canShowTestAccountShopReset && (
+        <div
+          data-testid="dev-shop-only-panel"
+          className="rounded-xl bg-[#0C1124] border border-amber-500/35 p-4 sm:p-5 space-y-3"
+        >
+          <div className="flex items-center gap-2">
+            <Wrench className="w-4 h-4 text-amber-300 shrink-0" />
+            <h2 className="font-display text-sm sm:text-base font-bold text-[#F6E2A5]">
+              Painel de Dev
+            </h2>
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-[10px] font-bold tracking-wider uppercase text-amber-300 shrink-0">
+              CONTA DE TESTE
+            </span>
+          </div>
+
+          {devDailyShopSection}
         </div>
       )}
     </section>

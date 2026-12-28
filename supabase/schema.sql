@@ -1084,3 +1084,1124 @@ revoke all on function public.get_pve_stage_clears_summary() from public;
 
 grant execute on function public.record_pve_stage_clear(text, int) to authenticated;
 grant execute on function public.get_pve_stage_clears_summary() to authenticated;
+
+-- ============================================================
+-- 15. Sistema de Missões (Diária & Semanal) + Loja com Vitrine Diária
+-- Teto semanal rígido: 7 * 10 (diária) + 40 (semanal) = 110 moedas/semana
+-- Limite rígido de compra: 1 carta por dia (reseta junto com a vitrine diária)
+-- Script 100% idempotente
+-- ============================================================
+
+-- 15a. Tabelas e Índices
+create table if not exists public.daily_shop_offers (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  offer_date date not null,
+  slot_index integer not null check (slot_index between 0 and 3),
+  card_id text not null references public.cards(id) on delete cascade,
+  price_coins integer not null check (price_coins > 0),
+  purchased boolean not null default false,
+  purchased_at timestamptz,
+  created_at timestamptz not null default now(),
+  unique (user_id, offer_date, slot_index),
+  unique (user_id, offer_date, card_id)
+);
+
+create index if not exists idx_daily_shop_offers_user_date
+  on public.daily_shop_offers (user_id, offer_date, slot_index);
+
+create table if not exists public.shop_purchases (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  week_key date not null,
+  offer_date date not null,
+  card_id text not null references public.cards(id) on delete cascade,
+  price_coins integer not null check (price_coins > 0),
+  purchased_at timestamptz not null default now()
+);
+
+create index if not exists idx_shop_purchases_user_week
+  on public.shop_purchases (user_id, week_key);
+
+create index if not exists idx_shop_purchases_user_offer_date
+  on public.shop_purchases (user_id, offer_date);
+
+create table if not exists public.mission_claims (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  mission_type text not null check (mission_type in ('daily', 'weekly')),
+  period_key date not null,
+  reward_coins integer not null check (reward_coins > 0),
+  claimed_at timestamptz not null default now(),
+  unique (user_id, mission_type, period_key)
+);
+
+create index if not exists idx_mission_claims_user_period
+  on public.mission_claims (user_id, period_key);
+
+create index if not exists idx_battles_player_created_at
+  on public.battles (player_id, created_at desc);
+
+create table if not exists public.daily_shop_rerolls (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  offer_date date not null,
+  rerolls_used integer not null default 0 check (rerolls_used between 0 and 2),
+  updated_at timestamptz not null default now(),
+  unique (user_id, offer_date)
+);
+
+create index if not exists idx_daily_shop_rerolls_user_date
+  on public.daily_shop_rerolls (user_id, offer_date);
+
+-- 15b. Funções Auxiliares Puras de Preço e Pesos por Custo
+create or replace function public.get_shop_card_price(p_cost integer)
+returns integer
+language sql
+immutable
+set search_path = public
+as $$
+  select case
+    when coalesce(p_cost, 1) <= 1 then 30
+    when p_cost = 2 then 50
+    when p_cost = 3 then 80
+    when p_cost = 4 then 120
+    else 160
+  end;
+$$;
+
+create or replace function public.get_shop_cost_bucket(p_cost integer)
+returns integer
+language sql
+immutable
+set search_path = public
+as $$
+  select least(5, greatest(1, coalesce(p_cost, 1)));
+$$;
+
+create or replace function public.get_shop_bucket_weight(p_bucket integer)
+returns integer
+language sql
+immutable
+set search_path = public
+as $$
+  select case
+    when p_bucket = 1 then 35
+    when p_bucket = 2 then 30
+    when p_bucket = 3 then 20
+    when p_bucket = 4 then 10
+    else 5
+  end;
+$$;
+
+-- 15c. RPC: Estado da Loja (gera vitrine de 4 cartas distintas 1x/dia) + Missões
+create or replace function public.get_shop_and_missions_state()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_today date := (now() at time zone 'America/Sao_Paulo')::date;
+  v_week_start date := date_trunc('week', v_today::timestamp)::date;
+  v_selected_ids text[] := '{}';
+  v_next_slot integer;
+  v_total_weight integer;
+  v_roll numeric;
+  v_chosen_bucket integer;
+  v_picked_card_id text;
+  v_picked_cost integer;
+  v_coins integer := 0;
+  v_daily_purchases integer := 0;
+  v_daily_progress integer := 0;
+  v_daily_claimed boolean := false;
+  v_weekly_progress integer := 0;
+  v_weekly_claimed boolean := false;
+  v_weekly_mission_coins integer := 0;
+  v_daily_rerolls_used integer := 0;
+  v_offers jsonb := '[]'::jsonb;
+begin
+  if v_uid is null then
+    raise exception 'Usuário não autenticado';
+  end if;
+
+  -- Serializa geração diária da vitrine por usuário/dia
+  perform pg_advisory_xact_lock(hashtext('daily_shop_gen:' || v_uid::text || ':' || v_today::text));
+
+  select coalesce(array_agg(o.card_id order by o.slot_index asc), '{}')
+  into v_selected_ids
+  from public.daily_shop_offers o
+  where o.user_id = v_uid
+    and o.offer_date = v_today;
+
+  while coalesce(array_length(v_selected_ids, 1), 0) < 4 loop
+    select s.slot_idx
+    into v_next_slot
+    from generate_series(0, 3) as s(slot_idx)
+    where not exists (
+      select 1
+      from public.daily_shop_offers o
+      where o.user_id = v_uid
+        and o.offer_date = v_today
+        and o.slot_index = s.slot_idx
+    )
+    order by s.slot_idx asc
+    limit 1;
+
+    exit when v_next_slot is null;
+
+    select coalesce(sum(public.get_shop_bucket_weight(b.bucket)), 0)::integer
+    into v_total_weight
+    from (
+      select distinct public.get_shop_cost_bucket(c.cost) as bucket
+      from public.cards c
+      where c.is_promo = false
+        and c.rarity <> 'mitica'
+        and coalesce(c.pity_only, false) = false
+        and c.id <> 'renan_sousa_criador_mitica'
+        and not (c.id = any(v_selected_ids))
+    ) b;
+
+    exit when v_total_weight <= 0;
+
+    -- Calcula random() uma única vez em variável antes da seleção acumulada
+    v_roll := random() * v_total_weight;
+    v_chosen_bucket := null;
+
+    with buckets as (
+      select distinct public.get_shop_cost_bucket(c.cost) as bucket
+      from public.cards c
+      where c.is_promo = false
+        and c.rarity <> 'mitica'
+        and coalesce(c.pity_only, false) = false
+        and c.id <> 'renan_sousa_criador_mitica'
+        and not (c.id = any(v_selected_ids))
+    ),
+    weighted as (
+      select
+        bucket,
+        sum(public.get_shop_bucket_weight(bucket)) over (order by bucket asc) as cum_weight
+      from buckets
+    )
+    select w.bucket
+    into v_chosen_bucket
+    from weighted w
+    where w.cum_weight >= v_roll
+    order by w.bucket asc
+    limit 1;
+
+    if v_chosen_bucket is null then
+      select max(public.get_shop_cost_bucket(c.cost))
+      into v_chosen_bucket
+      from public.cards c
+      where c.is_promo = false
+        and c.rarity <> 'mitica'
+        and coalesce(c.pity_only, false) = false
+        and c.id <> 'renan_sousa_criador_mitica'
+        and not (c.id = any(v_selected_ids));
+    end if;
+
+    v_picked_card_id := null;
+    v_picked_cost := null;
+
+    select c.id, c.cost
+    into v_picked_card_id, v_picked_cost
+    from public.cards c
+    where c.is_promo = false
+      and c.rarity <> 'mitica'
+      and coalesce(c.pity_only, false) = false
+      and c.id <> 'renan_sousa_criador_mitica'
+      and not (c.id = any(v_selected_ids))
+      and public.get_shop_cost_bucket(c.cost) = v_chosen_bucket
+    order by random()
+    limit 1;
+
+    exit when v_picked_card_id is null;
+
+    insert into public.daily_shop_offers (
+      user_id,
+      offer_date,
+      slot_index,
+      card_id,
+      price_coins
+    )
+    values (
+      v_uid,
+      v_today,
+      v_next_slot,
+      v_picked_card_id,
+      public.get_shop_card_price(v_picked_cost)
+    )
+    on conflict do nothing;
+
+    v_selected_ids := array_append(v_selected_ids, v_picked_card_id);
+  end loop;
+
+  select coalesce(p.coins, 0)
+  into v_coins
+  from public.profiles p
+  where p.id = v_uid;
+
+  select count(*)::integer
+  into v_daily_purchases
+  from public.shop_purchases sp
+  where sp.user_id = v_uid
+    and sp.offer_date = v_today;
+
+  select least(1, count(*))::integer
+  into v_daily_progress
+  from public.battles b
+  where b.player_id = v_uid
+    and b.mode in ('pve', 'raid', 'creator_challenge')
+    and (b.created_at at time zone 'America/Sao_Paulo')::date = v_today;
+
+  select exists (
+    select 1
+    from public.mission_claims mc
+    where mc.user_id = v_uid
+      and mc.mission_type = 'daily'
+      and mc.period_key = v_today
+  )
+  into v_daily_claimed;
+
+  select least(3, count(*))::integer
+  into v_weekly_progress
+  from public.battles b
+  where b.player_id = v_uid
+    and b.won = true
+    and date_trunc('week', (b.created_at at time zone 'America/Sao_Paulo'))::date = v_week_start;
+
+  select exists (
+    select 1
+    from public.mission_claims mc
+    where mc.user_id = v_uid
+      and mc.mission_type = 'weekly'
+      and mc.period_key = v_week_start
+  )
+  into v_weekly_claimed;
+
+  select coalesce(sum(mc.reward_coins), 0)::integer
+  into v_weekly_mission_coins
+  from public.mission_claims mc
+  where mc.user_id = v_uid
+    and mc.period_key between v_week_start and (v_week_start + 6);
+
+  select coalesce(r.rerolls_used, 0)
+  into v_daily_rerolls_used
+  from public.daily_shop_rerolls r
+  where r.user_id = v_uid
+    and r.offer_date = v_today;
+
+  if not found then
+    v_daily_rerolls_used := 0;
+  end if;
+
+  select coalesce(
+    jsonb_agg(
+      jsonb_build_object(
+        'slot_index', o.slot_index,
+        'card_id', o.card_id,
+        'price_coins', o.price_coins,
+        'purchased', o.purchased,
+        'purchased_at', o.purchased_at
+      )
+      order by o.slot_index asc
+    ),
+    '[]'::jsonb
+  )
+  into v_offers
+  from public.daily_shop_offers o
+  where o.user_id = v_uid
+    and o.offer_date = v_today;
+
+  return jsonb_build_object(
+    'day_key', v_today::text,
+    'week_key', v_week_start::text,
+    'coins', v_coins,
+    'daily_purchases_used', least(1, v_daily_purchases),
+    'daily_purchases_limit', 1,
+    'weekly_mission_coins_earned', v_weekly_mission_coins,
+    'weekly_mission_coins_cap', 110,
+    'daily_rerolls_used', v_daily_rerolls_used,
+    'daily_rerolls_limit', 2,
+    'next_reroll_cost', case
+      when v_daily_rerolls_used = 0 then 0
+      when v_daily_rerolls_used = 1 then 15
+      else null
+    end,
+    'offers', v_offers,
+    'missions', jsonb_build_object(
+      'daily', jsonb_build_object(
+        'type', 'daily',
+        'period_key', v_today::text,
+        'progress', v_daily_progress,
+        'target', 1,
+        'reward_coins', 10,
+        'completed', v_daily_progress >= 1,
+        'claimed', v_daily_claimed
+      ),
+      'weekly', jsonb_build_object(
+        'type', 'weekly',
+        'period_key', v_week_start::text,
+        'progress', v_weekly_progress,
+        'target', 3,
+        'reward_coins', 40,
+        'completed', v_weekly_progress >= 3,
+        'claimed', v_weekly_claimed
+      )
+    )
+  );
+end;
+$$;
+
+-- 15d. RPC: Resgatar Missão Diária (+10) ou Semanal (+40) com trava anti-inflação
+create or replace function public.claim_mission(p_mission_type text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_type text := lower(trim(coalesce(p_mission_type, '')));
+  v_today date := (now() at time zone 'America/Sao_Paulo')::date;
+  v_week_start date := date_trunc('week', v_today::timestamp)::date;
+  v_period_key date;
+  v_reward integer;
+  v_progress integer := 0;
+  v_target integer;
+  v_coins integer := 0;
+  v_new_coins integer := 0;
+  v_weekly_mission_coins integer := 0;
+begin
+  if v_uid is null then
+    raise exception 'Usuário não autenticado';
+  end if;
+
+  if v_type not in ('daily', 'weekly') then
+    raise exception 'Tipo de missão inválido.';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('mission_claim:' || v_uid::text));
+
+  select p.coins
+  into v_coins
+  from public.profiles p
+  where p.id = v_uid
+  for update;
+
+  if not found then
+    raise exception 'Perfil não encontrado.';
+  end if;
+
+  if v_type = 'daily' then
+    v_period_key := v_today;
+    v_reward := 10;
+    v_target := 1;
+  else
+    v_period_key := v_week_start;
+    v_reward := 40;
+    v_target := 3;
+  end if;
+
+  if exists (
+    select 1
+    from public.mission_claims mc
+    where mc.user_id = v_uid
+      and mc.mission_type = v_type
+      and mc.period_key = v_period_key
+  ) then
+    raise exception 'Missão já resgatada neste período.';
+  end if;
+
+  select coalesce(sum(mc.reward_coins), 0)::integer
+  into v_weekly_mission_coins
+  from public.mission_claims mc
+  where mc.user_id = v_uid
+    and mc.period_key between v_week_start and (v_week_start + 6);
+
+  if v_weekly_mission_coins + v_reward > 110 then
+    raise exception 'Teto semanal de 110 moedas em missões atingido.';
+  end if;
+
+  if v_type = 'daily' then
+    select count(*)::integer
+    into v_progress
+    from public.battles b
+    where b.player_id = v_uid
+      and b.mode in ('pve', 'raid', 'creator_challenge')
+      and (b.created_at at time zone 'America/Sao_Paulo')::date = v_today;
+  else
+    select count(*)::integer
+    into v_progress
+    from public.battles b
+    where b.player_id = v_uid
+      and b.won = true
+      and date_trunc('week', (b.created_at at time zone 'America/Sao_Paulo'))::date = v_week_start;
+  end if;
+
+  if v_progress < v_target then
+    raise exception 'Missão ainda não concluída.';
+  end if;
+
+  insert into public.mission_claims (user_id, mission_type, period_key, reward_coins)
+  values (v_uid, v_type, v_period_key, v_reward);
+
+  update public.profiles
+  set coins = coins + v_reward
+  where id = v_uid
+  returning coins into v_new_coins;
+
+  return jsonb_build_object(
+    'mission_type', v_type,
+    'period_key', v_period_key::text,
+    'reward_coins', v_reward,
+    'coins', v_new_coins
+  );
+end;
+$$;
+
+-- 15e. RPC: Comprar Carta da Vitrine Diária (atômica, limite rígido 1/dia)
+create or replace function public.buy_daily_shop_card(p_card_id text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_card_id text := nullif(trim(coalesce(p_card_id, '')), '');
+  v_today date := (now() at time zone 'America/Sao_Paulo')::date;
+  v_week_start date := date_trunc('week', v_today::timestamp)::date;
+  v_coins integer := 0;
+  v_new_coins integer := 0;
+  v_daily_purchases integer := 0;
+  v_offer_id uuid;
+  v_offer_purchased boolean := false;
+  v_card_cost integer;
+  v_card_is_promo boolean;
+  v_card_rarity text;
+  v_card_pity_only boolean;
+  v_price integer;
+  v_new_copies integer := 0;
+  v_stage integer := 1;
+begin
+  if v_uid is null then
+    raise exception 'Usuário não autenticado';
+  end if;
+
+  if v_card_id is null then
+    raise exception 'Carta inválida.';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('shop_tx:' || v_uid::text));
+
+  select p.coins
+  into v_coins
+  from public.profiles p
+  where p.id = v_uid
+  for update;
+
+  if not found then
+    raise exception 'Perfil não encontrado.';
+  end if;
+
+  select count(*)::integer
+  into v_daily_purchases
+  from public.shop_purchases sp
+  where sp.user_id = v_uid
+    and sp.offer_date = v_today;
+
+  if v_daily_purchases >= 1 then
+    raise exception 'limite_diario_atingido: Limite diário de 1 compra atingido.';
+  end if;
+
+  select o.id, o.purchased
+  into v_offer_id, v_offer_purchased
+  from public.daily_shop_offers o
+  where o.user_id = v_uid
+    and o.offer_date = v_today
+    and o.card_id = v_card_id
+  for update;
+
+  if v_offer_id is null then
+    raise exception 'Esta carta não está na vitrine de hoje.';
+  end if;
+
+  if v_offer_purchased then
+    raise exception 'Esta carta já foi comprada hoje.';
+  end if;
+
+  select c.cost, c.is_promo, c.rarity, coalesce(c.pity_only, false)
+  into v_card_cost, v_card_is_promo, v_card_rarity, v_card_pity_only
+  from public.cards c
+  where c.id = v_card_id;
+
+  if not found
+     or v_card_is_promo = true
+     or v_card_rarity = 'mitica'
+     or v_card_pity_only = true
+     or v_card_id = 'renan_sousa_criador_mitica' then
+    raise exception 'Esta carta não é elegível para compra na loja.';
+  end if;
+
+  v_price := public.get_shop_card_price(v_card_cost);
+
+  if v_coins < v_price then
+    raise exception 'Moedas insuficientes para comprar esta carta.';
+  end if;
+
+  update public.profiles
+  set coins = coins - v_price
+  where id = v_uid
+  returning coins into v_new_coins;
+
+  insert into public.user_cards (user_id, card_id, copies, stage)
+  values (v_uid, v_card_id, 1, 1)
+  on conflict (user_id, card_id) do update set
+    copies = public.user_cards.copies + 1
+  returning copies, stage into v_new_copies, v_stage;
+
+  update public.daily_shop_offers
+  set purchased = true,
+      purchased_at = now()
+  where id = v_offer_id;
+
+  insert into public.shop_purchases (user_id, week_key, offer_date, card_id, price_coins)
+  values (v_uid, v_week_start, v_today, v_card_id, v_price);
+
+  return jsonb_build_object(
+    'coins', v_new_coins,
+    'card_id', v_card_id,
+    'price_coins', v_price,
+    'new_copies', v_new_copies,
+    'stage', v_stage,
+    'daily_purchases_used', v_daily_purchases + 1,
+    'daily_purchases_limit', 1,
+    'offer_date', v_today::text,
+    'week_key', v_week_start::text
+  );
+end;
+$$;
+
+-- 15e2. RPC: Renovar Vitrine Diária (1ª grátis, 2ª por 15 moedas, máx. 2/dia)
+-- Não altera nem reseta o limite diário de compras (1/1 por dia).
+create or replace function public.reroll_daily_shop()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_today date := (now() at time zone 'America/Sao_Paulo')::date;
+  v_week_start date := date_trunc('week', v_today::timestamp)::date;
+  v_coins integer := 0;
+  v_new_coins integer := 0;
+  v_rerolls_used integer := 0;
+  v_next_rerolls_used integer := 0;
+  v_cost integer := 0;
+  v_prev_sorted_ids text[] := '{}';
+  v_selected_ids text[] := '{}';
+  v_selected_prices integer[] := '{}';
+  v_sorted_new_ids text[] := '{}';
+  v_attempt integer := 0;
+  v_slot integer := 0;
+  v_total_weight integer;
+  v_roll numeric;
+  v_chosen_bucket integer;
+  v_picked_card_id text;
+  v_picked_cost integer;
+  v_daily_purchases integer := 0;
+  v_offers jsonb := '[]'::jsonb;
+  v_i integer;
+begin
+  if v_uid is null then
+    raise exception 'Usuário não autenticado';
+  end if;
+
+  -- Serializa contra compras e geração diária simultâneas (mesma ordem de lock)
+  perform pg_advisory_xact_lock(hashtext('shop_tx:' || v_uid::text));
+  perform pg_advisory_xact_lock(hashtext('daily_shop_gen:' || v_uid::text || ':' || v_today::text));
+
+  select p.coins
+  into v_coins
+  from public.profiles p
+  where p.id = v_uid
+  for update;
+
+  if not found then
+    raise exception 'Perfil não encontrado.';
+  end if;
+
+  select r.rerolls_used
+  into v_rerolls_used
+  from public.daily_shop_rerolls r
+  where r.user_id = v_uid
+    and r.offer_date = v_today
+  for update;
+
+  if not found then
+    v_rerolls_used := 0;
+  end if;
+
+  if v_rerolls_used >= 2 then
+    raise exception 'limite_diario_atingido: Limite diário de 2 renovações da vitrine atingido.';
+  end if;
+
+  v_cost := case when v_rerolls_used = 0 then 0 else 15 end;
+
+  if v_cost > 0 and v_coins < v_cost then
+    raise exception 'saldo_insuficiente: Moedas insuficientes para renovar a vitrine (15 moedas).';
+  end if;
+
+  select coalesce(array_agg(o.card_id order by o.card_id asc), '{}')
+  into v_prev_sorted_ids
+  from public.daily_shop_offers o
+  where o.user_id = v_uid
+    and o.offer_date = v_today;
+
+  -- Sorteia 4 cartas distintas com os mesmos pesos (35/30/20/10/5) e exclusões.
+  -- Faz até 3 tentativas para evitar devolver exatamente o mesmo conjunto quando possível.
+  for v_attempt in 1..3 loop
+    v_selected_ids := '{}';
+    v_selected_prices := '{}';
+
+    for v_slot in 0..3 loop
+      select coalesce(sum(public.get_shop_bucket_weight(b.bucket)), 0)::integer
+      into v_total_weight
+      from (
+        select distinct public.get_shop_cost_bucket(c.cost) as bucket
+        from public.cards c
+        where c.is_promo = false
+          and c.rarity <> 'mitica'
+          and coalesce(c.pity_only, false) = false
+          and c.id <> 'renan_sousa_criador_mitica'
+          and not (c.id = any(v_selected_ids))
+      ) b;
+
+      exit when v_total_weight <= 0;
+
+      v_roll := random() * v_total_weight;
+      v_chosen_bucket := null;
+
+      with buckets as (
+        select distinct public.get_shop_cost_bucket(c.cost) as bucket
+        from public.cards c
+        where c.is_promo = false
+          and c.rarity <> 'mitica'
+          and coalesce(c.pity_only, false) = false
+          and c.id <> 'renan_sousa_criador_mitica'
+          and not (c.id = any(v_selected_ids))
+      ),
+      weighted as (
+        select
+          bucket,
+          sum(public.get_shop_bucket_weight(bucket)) over (order by bucket asc) as cum_weight
+        from buckets
+      )
+      select w.bucket
+      into v_chosen_bucket
+      from weighted w
+      where w.cum_weight >= v_roll
+      order by w.bucket asc
+      limit 1;
+
+      if v_chosen_bucket is null then
+        select max(public.get_shop_cost_bucket(c.cost))
+        into v_chosen_bucket
+        from public.cards c
+        where c.is_promo = false
+          and c.rarity <> 'mitica'
+          and coalesce(c.pity_only, false) = false
+          and c.id <> 'renan_sousa_criador_mitica'
+          and not (c.id = any(v_selected_ids));
+      end if;
+
+      v_picked_card_id := null;
+      v_picked_cost := null;
+
+      select c.id, c.cost
+      into v_picked_card_id, v_picked_cost
+      from public.cards c
+      where c.is_promo = false
+        and c.rarity <> 'mitica'
+        and coalesce(c.pity_only, false) = false
+        and c.id <> 'renan_sousa_criador_mitica'
+        and not (c.id = any(v_selected_ids))
+        and public.get_shop_cost_bucket(c.cost) = v_chosen_bucket
+      order by random()
+      limit 1;
+
+      exit when v_picked_card_id is null;
+
+      v_selected_ids := array_append(v_selected_ids, v_picked_card_id);
+      v_selected_prices := array_append(v_selected_prices, public.get_shop_card_price(v_picked_cost));
+    end loop;
+
+    select coalesce(array_agg(x order by x asc), '{}')
+    into v_sorted_new_ids
+    from unnest(v_selected_ids) as x;
+
+    exit when coalesce(array_length(v_selected_ids, 1), 0) > 0
+      and (coalesce(array_length(v_prev_sorted_ids, 1), 0) = 0 or v_sorted_new_ids <> v_prev_sorted_ids);
+  end loop;
+
+  if coalesce(array_length(v_selected_ids, 1), 0) = 0 then
+    raise exception 'Nenhuma carta elegível disponível para a vitrine.';
+  end if;
+
+  -- Débito atômico (somente na 2ª renovação do dia)
+  if v_cost > 0 then
+    update public.profiles
+    set coins = coins - v_cost
+    where id = v_uid
+    returning coins into v_new_coins;
+  else
+    v_new_coins := v_coins;
+  end if;
+
+  delete from public.daily_shop_offers
+  where user_id = v_uid
+    and offer_date = v_today;
+
+  for v_i in 1..array_length(v_selected_ids, 1) loop
+    insert into public.daily_shop_offers (
+      user_id,
+      offer_date,
+      slot_index,
+      card_id,
+      price_coins,
+      purchased,
+      purchased_at
+    )
+    values (
+      v_uid,
+      v_today,
+      v_i - 1,
+      v_selected_ids[v_i],
+      v_selected_prices[v_i],
+      false,
+      null
+    );
+  end loop;
+
+  v_next_rerolls_used := v_rerolls_used + 1;
+
+  insert into public.daily_shop_rerolls (user_id, offer_date, rerolls_used, updated_at)
+  values (v_uid, v_today, v_next_rerolls_used, now())
+  on conflict (user_id, offer_date) do update set
+    rerolls_used = excluded.rerolls_used,
+    updated_at = now();
+
+  -- Trava de economia: apenas consulta shop_purchases (nunca modifica ou reseta)
+  select count(*)::integer
+  into v_daily_purchases
+  from public.shop_purchases sp
+  where sp.user_id = v_uid
+    and sp.offer_date = v_today;
+
+  select coalesce(
+    jsonb_agg(
+      jsonb_build_object(
+        'slot_index', o.slot_index,
+        'card_id', o.card_id,
+        'price_coins', o.price_coins,
+        'purchased', o.purchased,
+        'purchased_at', o.purchased_at
+      )
+      order by o.slot_index asc
+    ),
+    '[]'::jsonb
+  )
+  into v_offers
+  from public.daily_shop_offers o
+  where o.user_id = v_uid
+    and o.offer_date = v_today;
+
+  return jsonb_build_object(
+    'day_key', v_today::text,
+    'week_key', v_week_start::text,
+    'coins', v_new_coins,
+    'reroll_cost', v_cost,
+    'daily_rerolls_used', v_next_rerolls_used,
+    'daily_rerolls_limit', 2,
+    'next_reroll_cost', case
+      when v_next_rerolls_used = 0 then 0
+      when v_next_rerolls_used = 1 then 15
+      else null
+    end,
+    'daily_purchases_used', least(1, v_daily_purchases),
+    'daily_purchases_limit', 1,
+    'offers', v_offers
+  );
+end;
+$$;
+
+-- 15e3. RPC (Dev / Conta de Teste): Resetar Loja Diária
+-- Trava obrigatória no servidor: apenas profiles.is_test_account = true
+create or replace function public.dev_reset_daily_shop(p_mode text default 'all')
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_mode text := lower(trim(coalesce(p_mode, 'all')));
+  v_is_test_account boolean := false;
+  v_today date := (now() at time zone 'America/Sao_Paulo')::date;
+  v_week_start date := date_trunc('week', v_today::timestamp)::date;
+  v_coins integer := 0;
+  v_selected_ids text[] := '{}';
+  v_selected_prices integer[] := '{}';
+  v_slot integer := 0;
+  v_total_weight integer;
+  v_roll numeric;
+  v_chosen_bucket integer;
+  v_picked_card_id text;
+  v_picked_cost integer;
+  v_i integer;
+  v_daily_rerolls_used integer := 0;
+  v_daily_purchases integer := 0;
+  v_offers jsonb := '[]'::jsonb;
+begin
+  if v_uid is null then
+    raise exception 'Usuário não autenticado';
+  end if;
+
+  select coalesce(p.is_test_account, false), coalesce(p.coins, 0)
+  into v_is_test_account, v_coins
+  from public.profiles p
+  where p.id = v_uid;
+
+  if not found or not v_is_test_account then
+    raise exception 'acesso_negado: Apenas contas de teste podem resetar a Loja Diária.';
+  end if;
+
+  if v_mode not in ('all', 'purchase', 'rerolls', 'showcase') then
+    raise exception 'modo_invalido: Modo de reset inválido. Use all, purchase, rerolls ou showcase.';
+  end if;
+
+  -- Mesma ordem de lock usada em buy_daily_shop_card e reroll_daily_shop
+  perform pg_advisory_xact_lock(hashtext('shop_tx:' || v_uid::text));
+  perform pg_advisory_xact_lock(hashtext('daily_shop_gen:' || v_uid::text || ':' || v_today::text));
+
+  if v_mode in ('rerolls', 'all') then
+    delete from public.daily_shop_rerolls
+    where user_id = v_uid
+      and offer_date = v_today;
+  end if;
+
+  if v_mode in ('purchase', 'all') then
+    delete from public.shop_purchases
+    where user_id = v_uid
+      and offer_date = v_today;
+
+    update public.daily_shop_offers
+    set purchased = false,
+        purchased_at = null
+    where user_id = v_uid
+      and offer_date = v_today;
+  end if;
+
+  if v_mode in ('showcase', 'all') then
+    v_selected_ids := '{}';
+    v_selected_prices := '{}';
+
+    for v_slot in 0..3 loop
+      select coalesce(sum(public.get_shop_bucket_weight(b.bucket)), 0)::integer
+      into v_total_weight
+      from (
+        select distinct public.get_shop_cost_bucket(c.cost) as bucket
+        from public.cards c
+        where c.is_promo = false
+          and c.rarity <> 'mitica'
+          and coalesce(c.pity_only, false) = false
+          and c.id <> 'renan_sousa_criador_mitica'
+          and not (c.id = any(v_selected_ids))
+      ) b;
+
+      exit when v_total_weight <= 0;
+
+      v_roll := random() * v_total_weight;
+      v_chosen_bucket := null;
+
+      with buckets as (
+        select distinct public.get_shop_cost_bucket(c.cost) as bucket
+        from public.cards c
+        where c.is_promo = false
+          and c.rarity <> 'mitica'
+          and coalesce(c.pity_only, false) = false
+          and c.id <> 'renan_sousa_criador_mitica'
+          and not (c.id = any(v_selected_ids))
+      ),
+      weighted as (
+        select
+          bucket,
+          sum(public.get_shop_bucket_weight(bucket)) over (order by bucket asc) as cum_weight
+        from buckets
+      )
+      select w.bucket
+      into v_chosen_bucket
+      from weighted w
+      where w.cum_weight >= v_roll
+      order by w.bucket asc
+      limit 1;
+
+      if v_chosen_bucket is null then
+        select max(public.get_shop_cost_bucket(c.cost))
+        into v_chosen_bucket
+        from public.cards c
+        where c.is_promo = false
+          and c.rarity <> 'mitica'
+          and coalesce(c.pity_only, false) = false
+          and c.id <> 'renan_sousa_criador_mitica'
+          and not (c.id = any(v_selected_ids));
+      end if;
+
+      v_picked_card_id := null;
+      v_picked_cost := null;
+
+      select c.id, c.cost
+      into v_picked_card_id, v_picked_cost
+      from public.cards c
+      where c.is_promo = false
+        and c.rarity <> 'mitica'
+        and coalesce(c.pity_only, false) = false
+        and c.id <> 'renan_sousa_criador_mitica'
+        and not (c.id = any(v_selected_ids))
+        and public.get_shop_cost_bucket(c.cost) = v_chosen_bucket
+      order by random()
+      limit 1;
+
+      exit when v_picked_card_id is null;
+
+      v_selected_ids := array_append(v_selected_ids, v_picked_card_id);
+      v_selected_prices := array_append(v_selected_prices, public.get_shop_card_price(v_picked_cost));
+    end loop;
+
+    if coalesce(array_length(v_selected_ids, 1), 0) = 0 then
+      raise exception 'Nenhuma carta elegível disponível para a vitrine.';
+    end if;
+
+    delete from public.daily_shop_offers
+    where user_id = v_uid
+      and offer_date = v_today;
+
+    for v_i in 1..array_length(v_selected_ids, 1) loop
+      insert into public.daily_shop_offers (
+        user_id,
+        offer_date,
+        slot_index,
+        card_id,
+        price_coins,
+        purchased,
+        purchased_at
+      )
+      values (
+        v_uid,
+        v_today,
+        v_i - 1,
+        v_selected_ids[v_i],
+        v_selected_prices[v_i],
+        false,
+        null
+      );
+    end loop;
+  end if;
+
+  select coalesce(r.rerolls_used, 0)
+  into v_daily_rerolls_used
+  from public.daily_shop_rerolls r
+  where r.user_id = v_uid
+    and r.offer_date = v_today;
+
+  if not found then
+    v_daily_rerolls_used := 0;
+  end if;
+
+  select count(*)::integer
+  into v_daily_purchases
+  from public.shop_purchases sp
+  where sp.user_id = v_uid
+    and sp.offer_date = v_today;
+
+  select coalesce(
+    jsonb_agg(
+      jsonb_build_object(
+        'slot_index', o.slot_index,
+        'card_id', o.card_id,
+        'price_coins', o.price_coins,
+        'purchased', o.purchased,
+        'purchased_at', o.purchased_at
+      )
+      order by o.slot_index asc
+    ),
+    '[]'::jsonb
+  )
+  into v_offers
+  from public.daily_shop_offers o
+  where o.user_id = v_uid
+    and o.offer_date = v_today;
+
+  return jsonb_build_object(
+    'mode', v_mode,
+    'day_key', v_today::text,
+    'week_key', v_week_start::text,
+    'coins', v_coins,
+    'daily_rerolls_used', v_daily_rerolls_used,
+    'daily_rerolls_limit', 2,
+    'daily_purchases_used', least(1, v_daily_purchases),
+    'daily_purchases_limit', 1,
+    'offers', v_offers
+  );
+end;
+$$;
+
+-- 15f. RLS (somente leitura do próprio usuário; escrita exclusivamente via RPC SECURITY DEFINER)
+alter table public.daily_shop_offers enable row level security;
+alter table public.daily_shop_rerolls enable row level security;
+alter table public.shop_purchases enable row level security;
+alter table public.mission_claims enable row level security;
+
+drop policy if exists "Ver próprias ofertas da loja" on public.daily_shop_offers;
+create policy "Ver próprias ofertas da loja" on public.daily_shop_offers
+  for select using (auth.uid() = user_id);
+
+drop policy if exists "Ver próprias renovações da loja" on public.daily_shop_rerolls;
+create policy "Ver próprias renovações da loja" on public.daily_shop_rerolls
+  for select using (auth.uid() = user_id);
+
+drop policy if exists "Ver próprias compras da loja" on public.shop_purchases;
+create policy "Ver próprias compras da loja" on public.shop_purchases
+  for select using (auth.uid() = user_id);
+
+drop policy if exists "Ver próprios resgates de missões" on public.mission_claims;
+create policy "Ver próprios resgates de missões" on public.mission_claims
+  for select using (auth.uid() = user_id);
+
+-- 15g. Permissões (GRANTs explícitos)
+grant select on table public.daily_shop_offers to authenticated;
+grant select on table public.daily_shop_rerolls to authenticated;
+grant select on table public.shop_purchases to authenticated;
+grant select on table public.mission_claims to authenticated;
+
+revoke all on function public.get_shop_card_price(integer) from public;
+revoke all on function public.get_shop_cost_bucket(integer) from public;
+revoke all on function public.get_shop_bucket_weight(integer) from public;
+revoke all on function public.get_shop_and_missions_state() from public;
+revoke all on function public.claim_mission(text) from public;
+revoke all on function public.buy_daily_shop_card(text) from public;
+revoke all on function public.reroll_daily_shop() from public;
+revoke all on function public.dev_reset_daily_shop(text) from public;
+
+grant execute on function public.get_shop_card_price(integer) to authenticated;
+grant execute on function public.get_shop_cost_bucket(integer) to authenticated;
+grant execute on function public.get_shop_bucket_weight(integer) to authenticated;
+grant execute on function public.get_shop_and_missions_state() to authenticated;
+grant execute on function public.claim_mission(text) to authenticated;
+grant execute on function public.buy_daily_shop_card(text) to authenticated;
+grant execute on function public.reroll_daily_shop() to authenticated;
+grant execute on function public.dev_reset_daily_shop(text) to authenticated;

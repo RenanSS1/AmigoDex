@@ -122,7 +122,13 @@ import {
   type PveStageClearSummary,
 } from '../services/pveClears';
 import { getEffectiveCardSerialNumber, waitForPendingSupabaseSync } from '../services/repository';
-import { PvpHubPanel } from './PvpHubPanel';
+import {
+  hasClaimableMission,
+  type MissionType,
+  type ShopAndMissionsState,
+} from '../game/shopMissions';
+import { PvpHubPanel, PvpPlayerSummaryCard } from './PvpHubPanel';
+import { PveMissionsWidget } from './PveMissionsWidget';
 import { PveStageClearsBar } from './PveStageClearsBar';
 import { BattleTutorialModal } from './BattleTutorialModal';
 import { CardArtwork } from './CardArtwork';
@@ -208,6 +214,12 @@ interface BattleArenaProps {
   onEditActiveDeck: (deckId: string) => void;
   onGoToPacks: () => void;
   onBattleActiveChange?: (active: boolean) => void;
+  shopState?: ShopAndMissionsState | null;
+  missionsLoading?: boolean;
+  missionBusyAction?: string | null;
+  missionFeedback?: { type: 'success' | 'error'; message: string } | null;
+  onClaimMission?: (missionType: MissionType) => Promise<void>;
+  onRefreshMissions?: () => void;
   onFinishBattle: (params: {
     mode: BattleMode;
     opponentId: string;
@@ -1039,6 +1051,12 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   onEditActiveDeck,
   onGoToPacks,
   onBattleActiveChange,
+  shopState,
+  missionsLoading,
+  missionBusyAction,
+  missionFeedback,
+  onClaimMission,
+  onRefreshMissions,
   onFinishBattle,
 }) => {
   const [selectedPreset, setSelectedPreset] = useState<OpponentPreset | null>(null);
@@ -1046,6 +1064,10 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   const [arenaTab, setArenaTab] = useState<'pvp' | 'pve'>('pvp');
   const [pvpHubRefreshKey, setPvpHubRefreshKey] = useState(0);
   const [openPvpRoomsCount, setOpenPvpRoomsCount] = useState(0);
+  const [pvpPlayerSummary, setPvpPlayerSummary] = useState<{ rank: number | null; winsPvp: number }>({
+    rank: null,
+    winsPvp: profile?.winsPvp ?? 0,
+  });
   const [pveClearsByStage, setPveClearsByStage] = useState<Record<string, PveStageClearSummary>>({});
   const [pveClearsLoading, setPveClearsLoading] = useState(false);
   const [pveClearsLoadedOnce, setPveClearsLoadedOnce] = useState(false);
@@ -2890,11 +2912,6 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
             Arena de Batalha
           </h1>
           <div className="flex items-center gap-2 shrink-0">
-            <span className="font-mono-num text-xs text-slate-400">
-              {arenaTab === 'pve'
-                ? `PvE ${clearedPveIds.length}/${OPPONENT_PRESETS.length} · 20 HP`
-                : 'Duelo 20 HP'}
-            </span>
             <button
               type="button"
               data-testid="arena-tutorial-open-btn"
@@ -2910,79 +2927,198 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           </div>
         </div>
 
-        {/* Abas internas da Arena: PvP | PvE */}
-        <ArenaChamferPlate
-          shape="sm"
-          tone="default"
-          surface="deep"
-          shadow={false}
-          className="w-full sm:w-auto sm:inline-block"
-          innerClassName="p-1"
-        >
-          <div
-            role="tablist"
-            aria-label="Modo da Arena"
-            className="grid grid-cols-2 gap-1 w-full sm:min-w-[300px]"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={arenaTab === 'pvp'}
-              data-testid="arena-tab-pvp"
-              onClick={() => {
-                soundFx.playClick();
-                setExpandedPveStageId(null);
-                setArenaTab('pvp');
-              }}
-              className={`arena-clip-chamfer-sm min-h-[38px] px-4 text-xs font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
-                arenaTab === 'pvp'
-                  ? 'bg-sky-400 text-[#070913]'
-                  : 'text-slate-300 hover:text-white hover:bg-white/5'
-              }`}
+        {/* Faixa de controles em 3 colunas iguais no desktop (mesmo grid/gap/max-w dos cards PvE) */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
+          {/* Coluna 1: seletor PvP | PvE + Deck ativo logo abaixo */}
+          <div className="flex flex-col gap-2 w-full min-w-0">
+            <ArenaChamferPlate
+              shape="sm"
+              tone="default"
+              surface="deep"
+              shadow={false}
+              className="w-full shrink-0"
+              innerClassName="p-1"
             >
-              <Users className="w-3.5 h-3.5 shrink-0" />
-              <span>PvP</span>
-              {openPvpRoomsCount > 0 && (
-                <span
-                  data-testid="arena-tab-pvp-badge"
-                  className={`font-mono-num text-[10px] font-extrabold px-1.5 py-[1px] rounded-full leading-none ${
+              <div
+                role="tablist"
+                aria-label="Modo da Arena"
+                className="grid grid-cols-2 gap-1 w-full"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={arenaTab === 'pvp'}
+                  data-testid="arena-tab-pvp"
+                  onClick={() => {
+                    soundFx.playClick();
+                    setExpandedPveStageId(null);
+                    setArenaTab('pvp');
+                  }}
+                  className={`arena-clip-chamfer-sm min-h-[38px] px-4 text-xs font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                     arenaTab === 'pvp'
-                      ? 'bg-[#070913]/20 text-[#070913]'
-                      : 'bg-sky-500/25 border border-sky-400/55 text-sky-200'
+                      ? 'bg-sky-400 text-[#070913]'
+                      : 'text-slate-300 hover:text-white hover:bg-white/5'
                   }`}
                 >
-                  {openPvpRoomsCount}
-                </span>
-              )}
-            </button>
+                  <Users className="w-3.5 h-3.5 shrink-0" />
+                  <span>PvP</span>
+                  {openPvpRoomsCount > 0 && (
+                    <span
+                      data-testid="arena-tab-pvp-badge"
+                      className={`font-mono-num text-[10px] font-extrabold px-1.5 py-[1px] rounded-full leading-none ${
+                        arenaTab === 'pvp'
+                          ? 'bg-[#070913]/20 text-[#070913]'
+                          : 'bg-sky-500/25 border border-sky-400/55 text-sky-200'
+                      }`}
+                    >
+                      {openPvpRoomsCount}
+                    </span>
+                  )}
+                </button>
 
-            <button
-              type="button"
-              role="tab"
-              aria-selected={arenaTab === 'pve'}
-              data-testid="arena-tab-pve"
-              onClick={() => {
-                soundFx.playClick();
-                setArenaTab('pve');
-              }}
-              className={`arena-clip-chamfer-sm min-h-[38px] px-4 text-xs font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
-                arenaTab === 'pve'
-                  ? 'bg-[#C89B3C] text-[#070913]'
-                  : 'text-slate-300 hover:text-white hover:bg-white/5'
-              }`}
-            >
-              <Trophy className="w-3.5 h-3.5 shrink-0" />
-              <span>PvE</span>
-              <span
-                className={`font-mono-num text-[10px] font-bold leading-none ${
-                  arenaTab === 'pve' ? 'text-[#070913]/80' : 'text-slate-400'
-                }`}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={arenaTab === 'pve'}
+                  data-testid="arena-tab-pve"
+                  onClick={() => {
+                    soundFx.playClick();
+                    setArenaTab('pve');
+                  }}
+                  className={`arena-clip-chamfer-sm min-h-[38px] px-4 text-xs font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                    arenaTab === 'pve'
+                      ? 'bg-[#C89B3C] text-[#070913]'
+                      : 'text-slate-300 hover:text-white hover:bg-white/5'
+                  }`}
+                >
+                  <Trophy className="w-3.5 h-3.5 shrink-0" />
+                  <span>PvE</span>
+                  <span
+                    className={`font-mono-num text-[10px] font-bold leading-none ${
+                      arenaTab === 'pve' ? 'text-[#070913]/80' : 'text-slate-400'
+                    }`}
+                  >
+                    {clearedPveIds.length}/{OPPONENT_PRESETS.length}
+                  </span>
+                  {arenaTab !== 'pve' && hasClaimableMission(shopState) && (
+                    <span
+                      aria-label="Missão pronta para resgatar"
+                      className="w-1.5 h-1.5 rounded-full bg-[#F6E2A5] animate-pulse shrink-0"
+                    />
+                  )}
+                </button>
+              </div>
+            </ArenaChamferPlate>
+
+            {/* Active Deck Selector aligned to Column 1 width */}
+            {savedDecks.length > 0 && (
+              <div
+                data-testid="arena-deck-selector-bar"
+                className="w-full flex-1 rounded-xl bg-[#0D1328] border border-[#C89B3C]/40 px-3 py-2 flex flex-col justify-between gap-1.5"
               >
-                {clearedPveIds.length}/{OPPONENT_PRESETS.length}
-              </span>
-            </button>
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Layers className="w-3.5 h-3.5 text-[#E5C16C] shrink-0" />
+                    <label
+                      htmlFor="arena-active-deck"
+                      className="text-[11px] font-bold uppercase tracking-wider text-slate-300 whitespace-nowrap"
+                    >
+                      Deck ativo
+                    </label>
+                  </div>
+                  <span
+                    className={`font-mono-num text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                      isDeckReady ? 'text-emerald-300' : 'text-amber-300'
+                    }`}
+                  >
+                    {isDeckReady ? 'Pronto' : `Faltam ${MAX_DECK_SIZE - activeDeckIds.length}`}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2 min-w-0">
+                  <select
+                    id="arena-active-deck"
+                    data-testid="arena-active-deck-select"
+                    value={activeDeck?.id ?? ''}
+                    onChange={(e) => {
+                      soundFx.playClick();
+                      setDeckValidationError(null);
+                      onSelectActiveDeck(e.target.value);
+                    }}
+                    className="h-8 min-w-0 flex-1 rounded-lg bg-[#080B18] border border-slate-700 focus:border-[#C89B3C] px-2 text-xs font-bold text-[#F6E2A5] outline-none truncate cursor-pointer"
+                  >
+                    {savedDecks.map((deck) => (
+                      <option key={deck.id} value={deck.id}>
+                        {deck.name} · {deck.cardIds.length}/{MAX_DECK_SIZE}
+                        {deck.accessoryCardId ? ' + Acessório' : ''}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    data-testid="arena-edit-deck-button"
+                    onClick={() => onEditActiveDeck(activeDeck?.id ?? '')}
+                    className="h-8 px-3 rounded-lg bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913] text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>Editar</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
-        </ArenaChamferPlate>
+
+          {arenaTab === 'pvp' ? (
+            /* No PvP: dados da conta ocupam as colunas 2 e 3 (sem seção de Temporada) */
+            <div className="w-full min-w-0 lg:col-span-2 flex flex-col">
+              <PvpPlayerSummaryCard
+                profile={profile}
+                rank={pvpPlayerSummary.rank}
+                winsPvp={pvpPlayerSummary.winsPvp}
+                pvpReconnectRoom={pvpReconnectRoom}
+                pvpReconnecting={pvpReconnecting}
+                onReconnectMatch={(room) => {
+                  void startPvpMatch(room);
+                }}
+                className="w-full h-full"
+              />
+            </div>
+          ) : (
+            <>
+              {/* Coluna 2 (centro): placeholder visual reservado para futuro seletor de Temporada / Modo de Jogo */}
+              <div
+                data-slot="arena-season-selector"
+                aria-label="Temporada em breve"
+                className="hidden lg:flex w-full h-full min-w-0 rounded-xl bg-[#0B1024]/55 border border-dashed border-[#C89B3C]/30 px-4 py-3 flex-col items-center justify-center text-center gap-1"
+              >
+                <div className="flex items-center gap-1.5 text-[#F6E2A5]/70">
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span className="font-display text-xs font-bold uppercase tracking-wider">
+                    Temporada
+                  </span>
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  Em breve
+                </span>
+              </div>
+
+              {/* Coluna 3 (direita): widget compacto de Missões no PvE */}
+              <div className="w-full min-w-0 flex flex-col">
+                {onClaimMission && (
+                  <PveMissionsWidget
+                    shopState={shopState ?? null}
+                    loading={Boolean(missionsLoading)}
+                    busyAction={missionBusyAction ?? null}
+                    feedback={missionFeedback ?? null}
+                    onClaimMission={onClaimMission}
+                    onRefresh={onRefreshMissions}
+                  />
+                )}
+              </div>
+            </>
+          )}
+        </div>
 
         {/* Contextual Day-1 Onboarding Guidance */}
         {guidance.status === 'need_cards' && (
@@ -3025,56 +3161,6 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
               className="min-h-[40px] px-4 rounded-lg bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913] text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer transition-colors self-start sm:self-auto"
             >
               Montar Deck
-            </button>
-          </div>
-        )}
-
-        {/* Compact 1-Line Active Deck Selector + Edit Shortcut */}
-        {savedDecks.length > 0 && (
-          <div
-            data-testid="arena-deck-selector-bar"
-            className="rounded-xl bg-[#0D1328] border border-[#C89B3C]/40 px-3 py-2 flex items-center justify-between gap-2"
-          >
-            <div className="flex items-center gap-2 min-w-0 flex-1">
-              <Layers className="w-4 h-4 text-[#E5C16C] shrink-0" />
-              <label htmlFor="arena-active-deck" className="text-xs text-slate-400 whitespace-nowrap shrink-0">
-                Deck ativo:
-              </label>
-              <select
-                id="arena-active-deck"
-                data-testid="arena-active-deck-select"
-                value={activeDeck?.id ?? ''}
-                onChange={(e) => {
-                  soundFx.playClick();
-                  setDeckValidationError(null);
-                  onSelectActiveDeck(e.target.value);
-                }}
-                className="h-8 min-w-0 flex-1 sm:flex-initial sm:min-w-[200px] rounded-lg bg-[#080B18] border border-slate-700 focus:border-[#C89B3C] px-2 text-xs font-bold text-[#F6E2A5] outline-none truncate cursor-pointer"
-              >
-                {savedDecks.map((deck) => (
-                  <option key={deck.id} value={deck.id}>
-                    {deck.name} · {deck.cardIds.length}/{MAX_DECK_SIZE}
-                    {deck.accessoryCardId ? ' + Acessório' : ''}
-                  </option>
-                ))}
-              </select>
-              <span
-                className={`hidden sm:inline font-mono-num text-[11px] font-bold whitespace-nowrap ${
-                  isDeckReady ? 'text-emerald-300' : 'text-amber-300'
-                }`}
-              >
-                {isDeckReady ? 'Pronto' : `Faltam ${MAX_DECK_SIZE - activeDeckIds.length}`}
-              </span>
-            </div>
-
-            <button
-              type="button"
-              data-testid="arena-edit-deck-button"
-              onClick={() => onEditActiveDeck(activeDeck?.id ?? '')}
-              className="h-8 px-3 rounded-lg bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913] text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-              <span>Editar</span>
             </button>
           </div>
         )}
@@ -3122,6 +3208,8 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
             }}
             onClearInvite={onClearPvpRoomInvite}
             onOpenRoomsCountChange={setOpenPvpRoomsCount}
+            hidePlayerSummary
+            onPlayerSummaryChange={setPvpPlayerSummary}
           />
         ) : (
           /* Opponents Grid (PvE) */
