@@ -540,10 +540,20 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
         const dailyPurchasesUsed = shopState?.dailyPurchasesUsed ?? 0;
         const dailyPurchasesLimit = shopState?.dailyPurchasesLimit ?? DAILY_SHOP_PURCHASE_LIMIT;
 
+        const stageLayoutClass = onEnterShop
+          ? hasAnyPackAvailable
+            ? 'w-full flex flex-col items-center justify-center gap-8 md:flex-row md:items-center md:justify-center md:gap-8 lg:gap-12'
+            : 'w-full flex flex-col items-center justify-center gap-8 sm:gap-10 md:flex-row md:items-start md:justify-center md:gap-10 lg:gap-14'
+          : 'w-full flex flex-col items-center justify-center gap-4';
+
         return (
-          <div className="w-full flex flex-col gap-5 md:grid md:grid-cols-[minmax(0,1fr)_284px] lg:grid-cols-[minmax(0,1fr)_316px] md:items-center md:gap-6">
+          <div className={stageLayoutClass}>
             {/* Pack Column */}
-            <div className="relative w-full flex flex-col items-center justify-center gap-4 md:pr-4">
+            <div
+              className={`relative flex flex-col items-center justify-center gap-4 ${
+                onEnterShop && hasAnyPackAvailable ? 'w-full md:flex-1 md:min-w-0' : 'shrink-0'
+              }`}
+            >
               {hasAnyPackAvailable ? (
                 <>
                   {/* Minimal Pack Type Pill */}
@@ -688,19 +698,8 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
                   </div>
                 </>
               ) : (
-                /* COOLDOWN VIEW: Unobstructed dimmed/pulsing pack + clean translucent timer pill + soft edge fade toward Loja */
-                <div className="relative w-full rounded-xl py-4 pb-8 md:py-5 md:pr-8 flex flex-col items-center justify-center gap-4 overflow-hidden">
-                  {/* Soft edge gradient fade where the Shop entry begins */}
-                  <div
-                    aria-hidden="true"
-                    data-testid="cooldown-shop-fade"
-                    className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-b from-transparent via-[#080D1F]/70 to-[#0C132A]/95 md:inset-y-0 md:left-auto md:right-0 md:h-auto md:w-28 md:bg-gradient-to-r"
-                  />
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute bottom-0 inset-x-8 h-px bg-gradient-to-r from-transparent via-[#C89B3C]/45 to-transparent md:inset-x-auto md:right-0 md:inset-y-6 md:h-auto md:w-px md:bg-gradient-to-b"
-                  />
-
+                /* COOLDOWN VIEW: Unobstructed dimmed/pulsing pack + clean translucent timer pill */
+                <div className="relative flex flex-col items-center justify-center gap-4">
                   <motion.div
                     animate={{ opacity: [0.68, 0.86, 0.68] }}
                     transition={{ duration: 3.2, repeat: Infinity, ease: 'easeInOut' }}
@@ -744,68 +743,72 @@ export const PackOpener: React.FC<PackOpenerProps> = ({
               )}
             </div>
 
-            {/* Dedicated Shop Entry Panel (NO showcase cards rendered on Pacotes screen) */}
+            {/* Twin Vertical Shop Entry Card (same dimensions, frame & art as Pack card) */}
             {onEnterShop && (
-              <aside
-                aria-label="Entrada da Loja Diária"
-                data-testid="shop-entry-card"
-                className="relative w-full max-w-md mx-auto md:max-w-none rounded-xl bg-gradient-to-b from-[#111936]/95 via-[#0B1024]/95 to-[#080C1C] border border-[#C89B3C]/50 p-4 sm:p-5 shadow-[0_14px_34px_-14px_rgba(0,0,0,0.85)] flex flex-col gap-4"
-              >
-                <CardCornerOrnaments color="#E5C16C" size={14} />
+              <div className="shrink-0 flex flex-col items-center justify-center gap-4">
+                <motion.button
+                  type="button"
+                  data-testid="shop-entry-card"
+                  aria-label="Abrir Loja Diária"
+                  onClick={onEnterShop}
+                  whileHover={prefersReducedMotion ? undefined : { scale: 1.025 }}
+                  whileTap={prefersReducedMotion ? undefined : { scale: 0.985 }}
+                  transition={{ type: 'spring', stiffness: 320, damping: 24 }}
+                  className="group relative w-52 sm:w-64 aspect-[3/4] rounded-xl border-2 border-[#C89B3C]/65 hover:border-[#F6E2A5] bg-[#0B0F20] overflow-hidden shadow-2xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F6E2A5] focus-visible:ring-offset-2 focus-visible:ring-offset-[#050814] transition-colors"
+                >
+                  <CardCornerOrnaments color="#E5C16C" size={18} />
+                  <img
+                    src="/assets/booster-pack.webp"
+                    alt=""
+                    aria-hidden="true"
+                    referrerPolicy="no-referrer"
+                    draggable={false}
+                    className="w-full h-full object-cover brightness-[0.55] saturate-[0.7] transition-all duration-300 group-hover:scale-[1.03] group-hover:brightness-[0.65] pointer-events-none"
+                  />
+                  {/* Soft dark vignette overlay to distinguish from pack and ensure high contrast */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(7,11,24,0.38)_0%,rgba(5,8,20,0.82)_100%)] transition-opacity duration-300 group-hover:opacity-85"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-black/35"
+                  />
 
-                <div className="flex items-start gap-3">
-                  <div className="w-10 h-10 rounded-lg bg-[#C89B3C]/15 border border-[#C89B3C]/45 flex items-center justify-center shrink-0">
-                    <Store className="w-5 h-5 text-[#F6E2A5]" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="font-display text-base font-bold text-[#F6E2A5] leading-tight">
-                      Loja Diária
-                    </h2>
-                    <p className="text-xs text-slate-300/85 mt-0.5">
+                  <div className="absolute inset-x-3 bottom-4 flex flex-col items-center text-center gap-1.5 pointer-events-none">
+                    <div className="w-9 h-9 rounded-lg bg-[#0B1022]/75 backdrop-blur-sm border border-[#C89B3C]/55 flex items-center justify-center shadow-lg transition-transform duration-300 group-hover:scale-105">
+                      <Store className="w-4 h-4 text-[#F6E2A5]" />
+                    </div>
+                    <p className="font-display text-xs sm:text-sm font-bold tracking-wide text-[#F6E2A5] uppercase">
+                      LOJA DIÁRIA
+                    </p>
+                    <p className="text-[11px] leading-snug text-slate-200/85 max-w-[180px]">
                       Vitrine de 4 cartas · Renova todo dia
                     </p>
                   </div>
-                </div>
+                </motion.button>
 
-                {/* Short Summary Stats */}
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-lg bg-[#070B18]/85 border border-[#C89B3C]/30 px-2.5 py-2 flex items-center gap-2">
-                    <Coins className="w-4 h-4 text-[#E5C16C] shrink-0" />
-                    <div className="min-w-0">
-                      <p className="text-[10px] uppercase tracking-wider text-slate-400">Saldo</p>
-                      <p className="font-mono-num text-sm font-bold text-[#F6E2A5] leading-tight">
-                        {profile.coins}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="rounded-lg bg-[#070B18]/85 border border-[#C89B3C]/30 px-2.5 py-2 flex items-center gap-2">
-                    <ShoppingBag className="w-4 h-4 text-sky-300 shrink-0" />
-                    <div className="min-w-0">
-                      <p className="text-[10px] uppercase tracking-wider text-slate-400">Hoje</p>
-                      <p className="font-mono-num text-sm font-bold text-slate-100 leading-tight">
-                        {dailyPurchasesUsed}/{dailyPurchasesLimit} hoje
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                <p className="text-[11px] text-slate-400 leading-snug px-0.5">
-                  {shopLoading
-                    ? 'Sincronizando vitrine...'
-                    : `Máximo de ${dailyPurchasesLimit} compra por dia (reseta junto com a vitrine).`}
-                </p>
-
-                <button
-                  type="button"
-                  data-testid="enter-shop-btn"
-                  onClick={onEnterShop}
-                  className="w-full min-h-[44px] rounded-lg bg-[#C89B3C] hover:bg-[#DFB24D] border border-[#F6E2A5]/70 text-[#070913] font-extrabold text-sm px-4 py-2.5 flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                {/* Compact Daily Purchase Status Pill aligned with the Pack countdown pill */}
+                <div
+                  data-testid="shop-daily-status"
+                  className="rounded-lg bg-[#0B1022]/80 backdrop-blur-md border border-[#C89B3C]/40 px-4 py-2 flex items-center gap-2"
                 >
-                  <Store className="w-4 h-4" />
-                  <span>Entrar na Loja</span>
-                </button>
-              </aside>
+                  <ShoppingBag className="w-4 h-4 text-[#E5C16C] shrink-0" />
+                  <span className="font-mono-num text-lg font-bold tracking-wider text-[#F6E2A5]">
+                    Hoje: {dailyPurchasesUsed}/{dailyPurchasesLimit}
+                  </span>
+                </div>
+
+                {/* Compact Balance & Hint aligned with Rara+ indicator */}
+                <div className="flex items-center gap-2 text-[11px] font-semibold tracking-wider uppercase text-slate-400">
+                  <span className="inline-flex items-center gap-1 font-mono-num text-[#E5C16C]">
+                    <Coins className="w-3.5 h-3.5" />
+                    {profile.coins}
+                  </span>
+                  <span className="text-slate-600" aria-hidden="true">·</span>
+                  <span>{shopLoading ? 'Sincronizando...' : 'Toque para entrar'}</span>
+                </div>
+              </div>
             )}
           </div>
         );
