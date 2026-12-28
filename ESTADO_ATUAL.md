@@ -5,7 +5,8 @@
 ## Arquitetura & Stack
 - **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS 4, Framer Motion, Lucide React
 - **Backend / Realtime / Auth:** Supabase (PostgreSQL + RLS + RPCs `SECURITY DEFINER`, Google OAuth, Supabase Realtime para PvP)
-- **PWA:** `vite-plugin-pwa` (cache offline de assets e cartas)
+- **PWA:** `vite-plugin-pwa` (`registerType: 'autoUpdate'`, cache offline de assets e cartas, reload seguro na troca de Service Worker)
+- **Hospedagem / Cache HTTP (Cloudflare Pages):** `public/_headers` força revalidação em `/`, `/index.html`, `/sw.js`, `/manifest.webmanifest` e `/registerSW.js`, mantendo cache longo apenas em `/assets/*` (com hash).
 - **Navegação principal (4 abas fixas):** `Pacotes` · `Álbum` (`Coleção` | `Meus Decks`) · `Arena` · `Perfil`
 
 ## Arena com Abas Internas (`PvP` | `PvE`)
@@ -80,3 +81,11 @@ Preservada integralmente com todas as fases (`OPPONENT_PRESETS`), recompensas *F
 ## Serviço PvP (`src/services/pvp.ts`)
 - `createPvpRoom(deckSnapshot, hostName, { isPublic })` com padrão `isPublic = true`.
 - Novos helpers e RPCs tipadas: `fetchPvpRanking()`, `fetchOpenPvpRooms()`, `fetchRecentPvpMatches(limitCount)`, `mapRankingRows()`, `mapOpenRoomRows()`, `mapRecentMatchRows()`, `findPlayerRankingPosition()` e `formatRelativeTimePtBr()`.
+
+## PWA Auto-Update & Cache HTTP (Cloudflare Pages)
+- **`vite.config.ts` (`vite-plugin-pwa`):** configurado com `registerType: 'autoUpdate'`, `injectRegister: null` (evita registro duplicado fora do app) e `workbox` com `skipWaiting: true`, `clientsClaim: true` e `cleanupOutdatedCaches: true`.
+- **`src/main.tsx` (`virtual:pwa-register`):** registra o Service Worker via `registerSW({ immediate: true })`, escuta `controllerchange` para recarregar uma única vez quando uma nova versão assume o controle (ignorando a primeira instalação e com guarda em memória + cooldown de 10s em `sessionStorage` para evitar loops), e verifica atualizações ao voltar à aba (`visibilitychange`) e a cada 30 min.
+- **`public/_headers` (copiado para `dist/_headers` no build):**
+  - `/`, `/index.html`, `/sw.js`, `/manifest.webmanifest`, `/registerSW.js` → `Cache-Control: no-cache, no-store, must-revalidate`
+  - `/assets/*` → `Cache-Control: public, max-age=31536000, immutable`
+  - `/cards/*` → `Cache-Control: public, max-age=86400, must-revalidate`
