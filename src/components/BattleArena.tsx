@@ -6,8 +6,10 @@ import {
   ArrowLeft,
   Award,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Coins,
+  Crown,
   Heart,
   HelpCircle,
   Layers,
@@ -117,6 +119,9 @@ import {
 import { isSupabaseConfigured } from '../services/supabase';
 import {
   fetchPveStageClearsSummary,
+  formatPveClearCountLabel,
+  formatPveRoundsCompact,
+  formatPveRoundsLabel,
   mergeLocalPveStageClear,
   normalizePveRounds,
   type PveStageClearSummary,
@@ -129,7 +134,8 @@ import {
 } from '../game/shopMissions';
 import { PvpHubPanel, PvpPlayerSummaryCard } from './PvpHubPanel';
 import { PveMissionsWidget } from './PveMissionsWidget';
-import { PveStageClearsBar } from './PveStageClearsBar';
+import { ArenaSeasonCard } from './ArenaSeasonCard';
+import { PveStageClearsPanel } from './PveStageClearsBar';
 import { BattleTutorialModal } from './BattleTutorialModal';
 import { CardArtwork } from './CardArtwork';
 import { ElementCrest, ElementIcon } from './ElementBadge';
@@ -3086,21 +3092,9 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
             </div>
           ) : (
             <>
-              {/* Coluna 2 (centro): placeholder visual reservado para futuro seletor de Temporada / Modo de Jogo */}
-              <div
-                data-slot="arena-season-selector"
-                aria-label="Temporada em breve"
-                className="hidden lg:flex w-full h-full min-w-0 rounded-xl bg-[#0B1024]/55 border border-dashed border-[#C89B3C]/30 px-4 py-3 flex-col items-center justify-center text-center gap-1"
-              >
-                <div className="flex items-center gap-1.5 text-[#F6E2A5]/70">
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  <span className="font-display text-xs font-bold uppercase tracking-wider">
-                    Temporada
-                  </span>
-                </div>
-                <span className="text-[11px] text-slate-400">
-                  Em breve
-                </span>
+              {/* Coluna 2 (centro): card de Temporada (SVG inline + CSS) com seletor real */}
+              <div className="w-full min-w-0 flex flex-col">
+                <ArenaSeasonCard />
               </div>
 
               {/* Coluna 3 (direita): widget compacto de Missões no PvE */}
@@ -3231,143 +3225,254 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="flex flex-col gap-2">
           {OPPONENT_PRESETS.map((preset) => {
             const isCreator = preset.id === 'creator_challenge';
             const creatorOwned = Boolean(inventory[CREATOR_CARD_ID]);
             const isCleared = clearedPveIds.includes(preset.id);
+            const isExpanded = expandedPveStageId === preset.id;
+            const summary = pveClearsByStage[preset.id];
+            const hasClears = Boolean(summary && summary.totalClears > 0 && summary.firstClear);
+            const detailsId = `pve-stage-details-${preset.id}`;
+
+            const difficultyBadgeClass = (() => {
+              switch (preset.difficultyLabel) {
+                case 'Fácil':
+                  return 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300';
+                case 'Médio':
+                  return 'bg-sky-500/15 border-sky-400/40 text-sky-300';
+                case 'Difícil':
+                  return 'bg-amber-500/15 border-amber-400/45 text-amber-300';
+                case 'Chefe':
+                  return 'bg-rose-500/15 border-rose-400/45 text-rose-300';
+                case 'Extremo':
+                  return 'bg-[#F6E2A5]/15 border-[#F6E2A5]/55 text-[#FFF2C2]';
+                default:
+                  return 'bg-amber-500/15 border-amber-400/40 text-amber-300';
+              }
+            })();
+
+            const creatorPromoBadge = (() => {
+              if (!isCreator || !creatorOwned) return null;
+              const effectiveSerial = getEffectiveCardSerialNumber(
+                inventory[CREATOR_CARD_ID]?.serialNumber,
+                profile?.isTestAccount
+              );
+              if (effectiveSerial) {
+                return (
+                  <span className="inline-flex items-center rounded border border-emerald-400/40 bg-emerald-950/55 px-1.5 py-[1px] text-[10px] font-semibold font-mono-num text-emerald-300 leading-tight whitespace-nowrap">
+                    Promo #{String(effectiveSerial).padStart(3, '0')}
+                  </span>
+                );
+              }
+              if (profile?.isTestAccount) {
+                return (
+                  <span className="inline-flex items-center rounded border border-amber-400/40 bg-amber-950/45 px-1.5 py-[1px] text-[10px] font-semibold text-amber-300/95 leading-tight max-w-full truncate">
+                    Promo (Conta de testes · fora da série oficial)
+                  </span>
+                );
+              }
+              return (
+                <span className="inline-flex items-center rounded border border-emerald-400/40 bg-emerald-950/55 px-1.5 py-[1px] text-[10px] font-semibold text-emerald-300 leading-tight whitespace-nowrap">
+                  Promo Mítica
+                </span>
+              );
+            })();
 
             return (
               <div
                 key={preset.id}
-                className={`rounded-xl p-5 flex flex-col justify-between gap-4 border ${
+                data-testid={`pve-stage-row-${preset.id}`}
+                className={`rounded-xl border transition-colors ${
                   isCreator
-                    ? 'bg-gradient-to-b from-[#1D1433] to-[#0B0F20] border-[#F6E2A5]/70'
-                    : 'bg-[#10152B] border-[#C89B3C]/35'
+                    ? 'bg-gradient-to-r from-[#1D1433] via-[#12122A] to-[#0B0F20] border-[#F6E2A5]/65'
+                    : 'bg-[#10152B]/95 border-[#C89B3C]/30 hover:border-[#C89B3C]/50'
                 }`}
               >
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-2 text-xs">
+                {/* Compact main horizontal strip (1 line desktop, 2 compact lines mobile) */}
+                <div className="px-3 py-2.5 sm:px-3.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 lg:gap-4 min-w-0">
+                  {/* Left: Difficulty badge + Title + Cleared / Promo micro-badges */}
+                  <div className="min-w-0 flex-1 flex items-center flex-wrap gap-x-2 gap-y-1">
                     <span
-                      className={`font-semibold ${
-                        isCreator ? 'text-[#F6E2A5]' : 'text-sky-300'
+                      className={`inline-flex items-center rounded border px-1.5 py-[1px] text-[10px] font-bold font-mono-num uppercase tracking-wide shrink-0 leading-tight ${difficultyBadgeClass}`}
+                    >
+                      {preset.difficultyLabel}
+                    </span>
+
+                    <h3 className="font-display text-sm sm:text-[15px] font-bold text-[#F6E2A5] flex items-center gap-1.5 min-w-0 leading-tight">
+                      {isCreator ? (
+                        <Award className="w-4 h-4 text-[#F6E2A5] shrink-0" />
+                      ) : (
+                        <Swords className="w-3.5 h-3.5 text-[#C89B3C] shrink-0" />
+                      )}
+                      <span className="truncate">{preset.name}</span>
+                    </h3>
+
+                    {isCleared && (
+                      <span
+                        data-testid={`pve-stage-cleared-${preset.id}`}
+                        className="inline-flex items-center gap-1 rounded-full bg-emerald-950/70 border border-emerald-500/45 px-1.5 py-[1px] text-[10px] font-semibold text-emerald-300 leading-tight shrink-0"
+                      >
+                        <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        <span>Concluída</span>
+                      </span>
+                    )}
+
+                    {creatorPromoBadge}
+                  </div>
+
+                  {/* Mobile bottom row / Desktop center + right */}
+                  <div className="flex items-center justify-between gap-2.5 lg:contents">
+                    {/* Center: Compact reward + expandable social scoreboard toggle */}
+                    <div className="min-w-0 flex-1 lg:flex-initial lg:w-[340px] xl:w-[390px] flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2.5">
+                      {/* Reward 1-line summary */}
+                      <div className="shrink-0 flex items-center gap-1 text-[11px] font-mono-num leading-none whitespace-nowrap">
+                        {isCleared ? (
+                          <span className="text-slate-400 font-semibold">Treino</span>
+                        ) : (
+                          <>
+                            <Coins className="w-3 h-3 text-[#E5C16C] shrink-0" aria-hidden="true" />
+                            <span className="text-[#E5C16C] font-bold">+{preset.rewardCoins}</span>
+                            <span className="text-slate-500">·</span>
+                            <span className="text-slate-300 font-semibold">+{preset.rewardXp} XP</span>
+                          </>
+                        )}
+                      </div>
+
+                      {/* Expandable social scoreboard / enemy drawer toggle */}
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        aria-controls={detailsId}
+                        data-testid={`pve-clears-toggle-${preset.id}`}
+                        onClick={() => {
+                          soundFx.playClick();
+                          setExpandedPveStageId((prev) => (prev === preset.id ? null : preset.id));
+                        }}
+                        className={`min-w-0 flex-1 min-h-[28px] rounded-md border px-2 py-1 flex items-center justify-between gap-1.5 text-[11px] cursor-pointer transition-colors ${
+                          hasClears
+                            ? 'bg-[#080B18]/85 hover:bg-[#0D1329] border-[#C89B3C]/25'
+                            : 'bg-[#080B18]/55 hover:bg-[#0D1329] border-white/10 text-slate-400'
+                        }`}
+                      >
+                        {hasClears && summary?.firstClear ? (
+                          <>
+                            <span className="min-w-0 flex-1 flex items-center gap-1 overflow-hidden text-left">
+                              <Crown className="w-3 h-3 text-[#F6E2A5] shrink-0" aria-hidden="true" />
+                              <span className="font-bold text-[#F6E2A5] shrink-0">1º:</span>
+                              <span className="truncate font-semibold text-slate-100">
+                                {summary.firstClear.displayName}
+                              </span>
+                              <span
+                                title={formatPveRoundsLabel(summary.firstClear.rounds)}
+                                className="font-mono-num font-bold text-[#E5C16C] shrink-0"
+                              >
+                                ({formatPveRoundsCompact(summary.firstClear.rounds)})
+                              </span>
+                            </span>
+                            <span className="flex items-center gap-1 shrink-0">
+                              <span className="hidden sm:inline font-mono-num text-[10px] font-semibold text-slate-300 bg-white/5 border border-white/10 rounded px-1 py-[1px] whitespace-nowrap leading-none">
+                                {formatPveClearCountLabel(summary.totalClears)}
+                              </span>
+                              <ChevronDown
+                                aria-hidden="true"
+                                className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${
+                                  isExpanded ? 'rotate-180 text-[#F6E2A5]' : ''
+                                }`}
+                              />
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span
+                              data-testid={`pve-clears-empty-${preset.id}`}
+                              className="min-w-0 flex items-center gap-1 truncate text-left"
+                            >
+                              <Trophy className="w-3 h-3 text-slate-500 shrink-0" aria-hidden="true" />
+                              <span className="truncate">
+                                {pveClearsLoading && !pveClearsLoadedOnce
+                                  ? 'Carregando clears...'
+                                  : 'Sem clears ainda'}
+                              </span>
+                            </span>
+                            <ChevronDown
+                              aria-hidden="true"
+                              className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${
+                                isExpanded ? 'rotate-180 text-[#F6E2A5]' : ''
+                              }`}
+                            />
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    {/* Right: Compact Action Button */}
+                    <button
+                      type="button"
+                      data-testid={`arena-battle-btn-${preset.id}`}
+                      disabled={!isArenaUnlocked}
+                      onClick={() => startBattle(preset)}
+                      className={`w-auto shrink-0 min-h-[36px] px-3.5 rounded-lg font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                        isCleared
+                          ? 'bg-[#171F3E] hover:bg-[#212D57] text-[#F6E2A5] border border-[#C89B3C]/50'
+                          : isCreator
+                          ? 'bg-[#F6E2A5] hover:bg-[#FFF0C2] text-[#070913]'
+                          : 'bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913]'
                       }`}
                     >
-                      {preset.subtitle}
-                    </span>
-                    <span className="font-mono-num text-amber-300">{preset.difficultyLabel}</span>
-                  </div>
-
-                  <h3 className="font-display text-lg font-bold text-[#F6E2A5] flex items-center gap-2">
-                    {isCreator ? (
-                      <Award className="w-5 h-5 text-[#F6E2A5]" />
-                    ) : (
-                      <Swords className="w-4 h-4 text-[#C89B3C]" />
-                    )}
-                    <span>{preset.name}</span>
-                  </h3>
-
-                  {isCleared && (
-                    <div className="rounded-lg bg-emerald-950/55 border border-emerald-500/45 px-2.5 py-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
-                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>Recompensa já resgatada — Modo Treino</span>
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap gap-1.5">
-                    {preset.team.map((slot, idx) => {
-                      const c = catalog.find((card) => card.id === slot.cardId);
-                      if (!c) return null;
-                      return (
-                        <span
-                          key={`${slot.cardId}-${idx}`}
-                          className="rounded-md text-[11px] text-slate-200 bg-[#080B18] border border-slate-700 px-2 py-0.5 font-mono-num"
-                        >
-                          {c.name}
-                        </span>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="space-y-2.5 pt-2 border-t border-white/10">
-                  {isCleared ? (
-                    <div className="flex items-center justify-between text-xs font-mono-num text-slate-400">
-                      <span>Concluído</span>
-                      <span>+0 (Treino)</span>
-                    </div>
-                  ) : (
-                    <div className="flex items-center justify-between text-xs font-mono-num text-slate-300">
-                      <span className="flex items-center gap-1 text-[#E5C16C]">
-                        <Coins className="w-3.5 h-3.5" />+{preset.rewardCoins}
+                      <Swords className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {!isArenaUnlocked
+                          ? 'Deck 8/8'
+                          : isCleared
+                          ? 'Modo Treino'
+                          : 'Batalhar'}
                       </span>
-                      <span>+{preset.rewardXp} XP</span>
-                    </div>
-                  )}
-
-                  {isCreator && creatorOwned && (() => {
-                    const effectiveSerial = getEffectiveCardSerialNumber(
-                      inventory[CREATOR_CARD_ID]?.serialNumber,
-                      profile?.isTestAccount
-                    );
-                    if (effectiveSerial) {
-                      return (
-                        <p className="text-[11px] text-emerald-300 font-semibold font-mono-num">
-                          Promo #{String(effectiveSerial).padStart(3, '0')}
-                        </p>
-                      );
-                    }
-                    if (profile?.isTestAccount) {
-                      return (
-                        <p className="text-[11px] text-amber-300/90 font-semibold">
-                          Promo (Conta de testes · fora da série oficial)
-                        </p>
-                      );
-                    }
-                    return (
-                      <p className="text-[11px] text-emerald-300 font-semibold">
-                        Promo Mítica desbloqueada
-                      </p>
-                    );
-                  })()}
-
-                  <PveStageClearsBar
-                    stageId={preset.id}
-                    summary={pveClearsByStage[preset.id]}
-                    currentUserId={profile?.id}
-                    isLoading={pveClearsLoading && !pveClearsLoadedOnce}
-                    expanded={expandedPveStageId === preset.id}
-                    onToggle={() => {
-                      soundFx.playClick();
-                      setExpandedPveStageId((prev) => (prev === preset.id ? null : preset.id));
-                    }}
-                  />
-
-                  <button
-                    type="button"
-                    data-testid={`arena-battle-btn-${preset.id}`}
-                    disabled={!isArenaUnlocked}
-                    onClick={() => startBattle(preset)}
-                    className={`w-full min-h-[44px] rounded-lg font-bold text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
-                      isCleared
-                        ? 'bg-[#171F3E] hover:bg-[#212D57] text-[#F6E2A5] border border-[#C89B3C]/50'
-                        : isCreator
-                        ? 'bg-[#F6E2A5] hover:bg-[#FFF0C2] text-[#070913]'
-                        : 'bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913]'
-                    }`}
-                  >
-                    <Swords className="w-4 h-4" />
-                    <span>
-                      {!isArenaUnlocked
-                        ? 'Deck 8/8 Necessário'
-                        : isCleared
-                        ? 'Modo Treino'
-                        : isCreator
-                        ? 'Desafiar Criador'
-                        : 'Batalhar'}
-                    </span>
-                  </button>
+                    </button>
+                  </div>
                 </div>
+
+                {/* Expandable Details Drawer (hidden by default) */}
+                {isExpanded && (
+                  <div
+                    id={detailsId}
+                    data-testid={`pve-stage-details-${preset.id}`}
+                    className="border-t border-white/10 px-3 py-2.5 sm:px-3.5 space-y-2.5 bg-[#080C1C]/70 rounded-b-xl"
+                  >
+                    {/* Enemy pills */}
+                    <div className="flex items-center flex-wrap gap-1.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-0.5">
+                        Inimigos:
+                      </span>
+                      {preset.team.map((slot, idx) => {
+                        const c = catalog.find((card) => card.id === slot.cardId);
+                        if (!c) return null;
+                        return (
+                          <span
+                            key={`${slot.cardId}-${idx}`}
+                            className="rounded-md text-[11px] text-slate-200 bg-[#080B18] border border-slate-700 px-2 py-0.5 font-mono-num"
+                          >
+                            {c.name}
+                          </span>
+                        );
+                      })}
+                    </div>
+
+                    {/* Full ranking/clears panel */}
+                    {hasClears && summary ? (
+                      <PveStageClearsPanel
+                        stageId={preset.id}
+                        summary={summary}
+                        currentUserId={profile?.id}
+                      />
+                    ) : (
+                      <div className="rounded-lg bg-[#070B18]/80 border border-white/10 px-2.5 py-2 text-[11px] text-slate-400 flex items-center gap-1.5">
+                        <Trophy className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+                        <span>Sem clears ainda. Seja o primeiro a concluir esta fase!</span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}

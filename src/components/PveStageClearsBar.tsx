@@ -17,6 +17,84 @@ export interface PveStageClearsBarProps {
   onToggle: () => void;
 }
 
+export interface PveStageClearsPanelProps {
+  stageId: string;
+  summary: PveStageClearSummary;
+  currentUserId?: string;
+}
+
+export const PveStageClearsPanel: React.FC<PveStageClearsPanelProps> = ({
+  stageId,
+  summary,
+  currentUserId,
+}) => {
+  const panelId = `pve-clears-panel-${stageId}`;
+
+  return (
+    <div
+      id={panelId}
+      data-testid={`pve-clears-panel-${stageId}`}
+      className="rounded-lg bg-[#070B18]/95 border border-[#C89B3C]/35 p-2 space-y-1.5"
+    >
+      <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-400 px-1">
+        <span>Concluíram</span>
+        <span>Melhor marca</span>
+      </div>
+
+      <ul className="max-h-40 overflow-y-auto space-y-1 pr-0.5">
+        {summary.clears.map((entry, idx) => {
+          const isFirst = idx === 0;
+          const isSelf = Boolean(currentUserId && entry.userId === currentUserId);
+          return (
+            <li
+              key={entry.userId}
+              className={`flex items-center justify-between gap-2 rounded-md px-1.5 py-1 text-[11px] ${
+                isFirst
+                  ? 'bg-[#221A09]/70 border border-[#F6E2A5]/30'
+                  : isSelf
+                  ? 'bg-sky-950/40 border border-sky-400/25'
+                  : 'bg-white/[0.03] border border-white/5'
+              }`}
+            >
+              <span className="min-w-0 flex items-center gap-1.5">
+                {isFirst ? (
+                  <span className="bg-[#F6E2A5]/20 border border-[#F6E2A5]/65 text-[#FFF3C4] font-extrabold text-[10px] px-1.5 py-[1px] rounded shrink-0 leading-none">
+                    1º
+                  </span>
+                ) : (
+                  <span className="font-mono-num text-[10px] text-slate-400 w-5 text-center shrink-0">
+                    {idx + 1}º
+                  </span>
+                )}
+                <span className="truncate text-slate-100 font-medium">
+                  {entry.displayName}
+                </span>
+                {isSelf && (
+                  <span className="text-[10px] text-sky-300 font-semibold shrink-0">
+                    (Você)
+                  </span>
+                )}
+              </span>
+
+              <span className="flex items-center gap-1.5 shrink-0">
+                <span
+                  title={formatPveRoundsLabel(entry.rounds)}
+                  className="font-mono-num font-bold text-[#E5C16C] shrink-0"
+                >
+                  {formatPveRoundsCompact(entry.rounds)}
+                </span>
+                <span className="text-[10px] text-slate-400 hidden min-[375px]:inline shrink-0">
+                  {formatRelativeTimePtBr(entry.clearedAt)}
+                </span>
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+};
+
 export const PveStageClearsBar: React.FC<PveStageClearsBarProps> = ({
   stageId,
   summary,
@@ -79,67 +157,11 @@ export const PveStageClearsBar: React.FC<PveStageClearsBarProps> = ({
       </button>
 
       {expanded && (
-        <div
-          id={panelId}
-          data-testid={`pve-clears-panel-${stageId}`}
-          className="rounded-lg bg-[#070B18]/95 border border-[#C89B3C]/35 p-2 space-y-1.5"
-        >
-          <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-400 px-1">
-            <span>Concluíram</span>
-            <span>Melhor marca</span>
-          </div>
-
-          <ul className="max-h-40 overflow-y-auto space-y-1 pr-0.5">
-            {summary.clears.map((entry, idx) => {
-              const isFirst = idx === 0;
-              const isSelf = Boolean(currentUserId && entry.userId === currentUserId);
-              return (
-                <li
-                  key={entry.userId}
-                  className={`flex items-center justify-between gap-2 rounded-md px-1.5 py-1 text-[11px] ${
-                    isFirst
-                      ? 'bg-[#221A09]/70 border border-[#F6E2A5]/30'
-                      : isSelf
-                      ? 'bg-sky-950/40 border border-sky-400/25'
-                      : 'bg-white/[0.03] border border-white/5'
-                  }`}
-                >
-                  <span className="min-w-0 flex items-center gap-1.5">
-                    {isFirst ? (
-                      <span className="bg-[#F6E2A5]/20 border border-[#F6E2A5]/65 text-[#FFF3C4] font-extrabold text-[10px] px-1.5 py-[1px] rounded shrink-0 leading-none">
-                        1º
-                      </span>
-                    ) : (
-                      <span className="font-mono-num text-[10px] text-slate-400 w-5 text-center shrink-0">
-                        {idx + 1}º
-                      </span>
-                    )}
-                    <span className="truncate text-slate-100 font-medium">
-                      {entry.displayName}
-                    </span>
-                    {isSelf && (
-                      <span className="text-[10px] text-sky-300 font-semibold shrink-0">
-                        (Você)
-                      </span>
-                    )}
-                  </span>
-
-                  <span className="flex items-center gap-1.5 shrink-0">
-                    <span
-                      title={formatPveRoundsLabel(entry.rounds)}
-                      className="font-mono-num font-bold text-[#E5C16C] shrink-0"
-                    >
-                      {formatPveRoundsCompact(entry.rounds)}
-                    </span>
-                    <span className="text-[10px] text-slate-400 hidden min-[375px]:inline shrink-0">
-                      {formatRelativeTimePtBr(entry.clearedAt)}
-                    </span>
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
+        <PveStageClearsPanel
+          stageId={stageId}
+          summary={summary}
+          currentUserId={currentUserId}
+        />
       )}
     </div>
   );

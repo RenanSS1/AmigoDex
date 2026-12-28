@@ -244,7 +244,9 @@
   .arena-direct-target-gold-pulse,
   .hero-hp-gem-defeated,
   .hero-hp-gem-flash,
-  .arena-no-cards-pulse {
+  .arena-no-cards-pulse,
+  .season-gear-spin,
+  .season-gear-spin-reverse {
     animation: none !important;
   }
   .hero-hp-liquid-level {
@@ -747,4 +749,26 @@
 
 .arena-no-cards-pulse {
   animation: arena-no-cards-pulse 680ms ease-in-out infinite;
+}
+
+/* === Arena Season Card Ambient Steampunk Gears === */
+@keyframes season-gear-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.season-gear-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: season-gear-spin 72s linear infinite;
+}
+
+.season-gear-spin-reverse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: season-gear-spin 96s linear infinite reverse;
 }
