@@ -1,6 +1,17 @@
 import { ELEMENT_LIST, SYNERGY_THRESHOLD } from './elements';
 import { getScaledStats, toCompactAttack, toCompactHealth } from './evolution';
-import type { CardDefinition, CardKind, ElementType, EvolutionStage } from './types';
+import {
+  aggregateTowerBuffs,
+  getTowerFloorEncounter,
+  type TowerBuff,
+  type TowerEnemyScaling,
+  type TowerFloorEncounter,
+  type TowerRunState,
+} from './towerMode';
+import { getWeeklyMutatorRules, type WeeklyMutatorId } from './weeklyMutator';
+import type { CardDefinition, CardKind, ElementType, EvolutionStage, OpponentPreset } from './types';
+
+export type { TowerBuff, TowerEnemyScaling, TowerFloorEncounter, WeeklyMutatorId };
 
 export type BattleSide = 'player' | 'enemy';
 
@@ -104,6 +115,8 @@ export interface ArenaMatchState {
   enemy: PlayerSideState;
   winner: BattleSide | null;
   endReason?: ArenaEndReason | null;
+  mutator?: WeeklyMutatorId;
+  towerBuffs?: TowerBuff[];
   log: string[];
   recentEvents: ArenaEvent[];
   nextUid: number;
@@ -264,10 +277,16 @@ export function canPlayHandCard(
   return Boolean(handCard.card) && sideState.board.length < MAX_BOARD_SIZE;
 }
 
-function makeHandCard(entry: DeckCardEntry, uid: string): HandCard {
+function makeHandCard(
+  entry: DeckCardEntry,
+  uid: string,
+  statBonus?: { atk: number; hp: number }
+): HandCard {
   const cardKind: CardKind = entry.card.cardKind ?? 'miniao';
   const isAccessory = cardKind === 'acessorio';
   const scaled = getScaledStats(entry.card, entry.stage);
+  const bonusAtk = isAccessory ? 0 : statBonus?.atk ?? 0;
+  const bonusHp = isAccessory ? 0 : statBonus?.hp ?? 0;
   return {
     uid,
     isCoin: false,
@@ -276,8 +295,8 @@ function makeHandCard(entry: DeckCardEntry, uid: string): HandCard {
     card: entry.card,
     stage: entry.stage,
     name: entry.card.name,
-    attack: isAccessory ? 0 : toCompactAttack(scaled.atk),
-    hp: isAccessory ? 0 : toCompactHealth(scaled.hp),
+    attack: isAccessory ? 0 : toCompactAttack(scaled.atk) + bonusAtk,
+    hp: isAccessory ? 0 : toCompactHealth(scaled.hp) + bonusHp,
     taunt: isAccessory ? false : isCardTaunt(entry.card),
     shield: isAccessory ? false : isCardShield(entry.card),
     charge: isAccessory ? false : isCardCharge(entry.card),
@@ -323,9 +342,48 @@ export function createArenaMatch(params: {
   playerAccessory?: DeckCardEntry | null;
   enemyAccessory?: DeckCardEntry | null;
   playerGoesFirst?: boolean;
+  mutator?: WeeklyMutatorId;
+  towerBuffs?: readonly TowerBuff[];
+  towerEnemyScaling?: TowerEnemyScaling;
+  playerHeroHp?: number;
   rng?: () => number;
 }): ArenaMatchState {
   const rng = params.rng ?? Math.random;
+  const mutatorRules = getWeeklyMutatorRules(params.mutator);
+  const startingHp = mutatorRules.startingHeroHp;
+  const firstMana = Math.min(MAX_MANA, 1 + mutatorRules.extraStartingMana);
+  const secondMana = Math.min(MAX_MANA, mutatorRules.extraStartingMana);
+  const towerSummary = aggregateTowerBuffs(params.towerBuffs);
+
+  const playerMaxHeroHp = startingHp + towerSummary.heroMaxHpBonus;
+  const playerStartingHeroHp =
+    typeof params.playerHeroHp === 'number' && Number.isFinite(params.playerHeroHp)
+      ? Math.min(playerMaxHeroHp, Math.max(1, Math.floor(params.playerHeroHp)))
+      : playerMaxHeroHp;
+
+  const enemyBonusHeroHp = Math.max(
+    0,
+    Math.floor(params.towerEnemyScaling?.bonusHeroHp ?? 0)
+  );
+  const enemyBonusMinionAtk = Math.max(
+    0,
+    Math.floor(params.towerEnemyScaling?.bonusMinionAtk ?? 0)
+  );
+  const enemyBonusMinionHp = Math.max(
+    0,
+    Math.floor(params.towerEnemyScaling?.bonusMinionHp ?? 0)
+  );
+  const enemyMaxHeroHp = startingHp + enemyBonusHeroHp;
+
+  const playerFirstMana = Math.min(
+    MAX_MANA,
+    firstMana + towerSummary.extraStartingMana
+  );
+  const playerSecondMana = Math.min(
+    MAX_MANA,
+    secondMana + towerSummary.extraStartingMana
+  );
+
   const playerGoesFirst =
     typeof params.playerGoesFirst === 'boolean' ? params.playerGoesFirst : rng() < 0.5;
   const firstSide: BattleSide = playerGoesFirst ? 'player' : 'enemy';
@@ -337,13 +395,33 @@ export function createArenaMatch(params: {
     ? [...params.enemyCards, params.enemyAccessory]
     : params.enemyCards;
 
+  const hasTowerBuffs = Boolean(params.towerBuffs && params.towerBuffs.length > 0);
+  const hasEnemyScaling = enemyBonusMinionAtk > 0 || enemyBonusMinionHp > 0;
+
   let uidCounter = 1;
   const pDeck = shuffleWithRng(
-    playerEntries.map((entry) => makeHandCard(entry, `p_c_${uidCounter++}`)),
+    playerEntries.map((entry) => {
+      const bonus = hasTowerBuffs
+        ? {
+            atk:
+              towerSummary.globalAtkBonus +
+              towerSummary.typeAtkBonus[entry.card.primaryType],
+            hp:
+              towerSummary.globalHpBonus +
+              towerSummary.typeHpBonus[entry.card.primaryType],
+          }
+        : undefined;
+      return makeHandCard(entry, `p_c_${uidCounter++}`, bonus);
+    }),
     rng
   );
   const eDeck = shuffleWithRng(
-    enemyEntries.map((entry) => makeHandCard(entry, `e_c_${uidCounter++}`)),
+    enemyEntries.map((entry) => {
+      const bonus = hasEnemyScaling
+        ? { atk: enemyBonusMinionAtk, hp: enemyBonusMinionHp }
+        : undefined;
+      return makeHandCard(entry, `e_c_${uidCounter++}`, bonus);
+    }),
     rng
   );
 
@@ -364,10 +442,10 @@ export function createArenaMatch(params: {
     activeSide: firstSide,
     firstSide,
     player: {
-      heroHp: STARTING_HERO_HP,
-      maxHeroHp: STARTING_HERO_HP,
-      mana: playerGoesFirst ? 1 : 0,
-      maxMana: playerGoesFirst ? 1 : 0,
+      heroHp: playerStartingHeroHp,
+      maxHeroHp: playerMaxHeroHp,
+      mana: playerGoesFirst ? playerFirstMana : playerSecondMana,
+      maxMana: playerGoesFirst ? playerFirstMana : playerSecondMana,
       adminGuardUsed: false,
       deck: pDeck,
       hand: pHand,
@@ -375,10 +453,10 @@ export function createArenaMatch(params: {
       activeSynergies: [],
     },
     enemy: {
-      heroHp: STARTING_HERO_HP,
-      maxHeroHp: STARTING_HERO_HP,
-      mana: playerGoesFirst ? 0 : 1,
-      maxMana: playerGoesFirst ? 0 : 1,
+      heroHp: enemyMaxHeroHp,
+      maxHeroHp: enemyMaxHeroHp,
+      mana: playerGoesFirst ? secondMana : firstMana,
+      maxMana: playerGoesFirst ? secondMana : firstMana,
       adminGuardUsed: false,
       deck: eDeck,
       hand: eHand,
@@ -387,14 +465,51 @@ export function createArenaMatch(params: {
     },
     winner: null,
     endReason: null,
+    ...(params.mutator ? { mutator: params.mutator } : {}),
+    ...(hasTowerBuffs ? { towerBuffs: [...params.towerBuffs!] } : {}),
     log: [
       playerGoesFirst
-        ? 'Você começa em 1º (3 cartas, 1/1 Poder).'
+        ? `Você começa em 1º (3 cartas, ${playerFirstMana}/${playerFirstMana} Poder).`
         : 'Inimigo começa em 1º! Você recebeu 4 cartas + Cristal de Poder.',
     ],
     recentEvents: [],
     nextUid: uidCounter,
   };
+}
+
+/**
+ * Cria a partida de um andar da Torre Infinita renovando completamente as 8 cartas do deck
+ * do jogador (mão/mesa/cemitério reiniciados), preservando HP atual e aplicando buffs da run.
+ */
+export function createTowerFloorMatch(params: {
+  run: TowerRunState;
+  playerCards: DeckCardEntry[];
+  playerAccessory?: DeckCardEntry | null;
+  catalog: readonly CardDefinition[];
+  presets?: readonly OpponentPreset[];
+  playerGoesFirst?: boolean;
+  rng?: () => number;
+}): { match: ArenaMatchState; encounter: TowerFloorEncounter } {
+  const encounter = getTowerFloorEncounter(
+    params.run.runSeed,
+    params.run.currentFloor,
+    params.catalog,
+    params.presets,
+    params.run.lastPresetId
+  );
+
+  const match = createArenaMatch({
+    playerCards: params.playerCards,
+    playerAccessory: params.playerAccessory,
+    enemyCards: encounter.enemyDeck,
+    playerGoesFirst: params.playerGoesFirst,
+    towerBuffs: params.run.buffs,
+    towerEnemyScaling: encounter.scaling,
+    playerHeroHp: params.run.heroHp,
+    rng: params.rng,
+  });
+
+  return { match, encounter };
 }
 
 function getOtherSide(side: BattleSide): BattleSide {
@@ -1017,6 +1132,32 @@ export function playHandCard(
     tankSynergyUsedThisTurn: false,
   };
 
+  // Regras centralizadas do Mutador da Semana na invocação (no-op quando state.mutator é undefined)
+  const mutatorRules = getWeeklyMutatorRules(state.mutator);
+  if (mutatorRules.disableTauntAndAllowFreeAttack && minion.taunt) {
+    minion = { ...minion, taunt: false };
+  }
+  if (mutatorRules.fisicoEntryStatBonus > 0 && minion.primaryType === 'fisico') {
+    const bonus = mutatorRules.fisicoEntryStatBonus;
+    minion = {
+      ...minion,
+      attack: minion.attack + bonus,
+      hp: minion.hp + bonus,
+      maxHp: minion.maxHp + bonus,
+    };
+    const ev = pushEvent(events, nextUid, {
+      targetUid: minion.uid,
+      sourceUid: minion.uid,
+      side,
+      text: `+${bonus}/+${bonus} (Mutador)`,
+      tone: 'buff',
+      kind: 'passive',
+      badge: 'MUTADOR',
+    });
+    events = ev.events;
+    nextUid = ev.nextId;
+  }
+
   let nextHeroHp = sideState.heroHp;
   let nextOppHeroHp = oppState.heroHp;
   let nextSideBoard = [...sideState.board];
@@ -1410,6 +1551,13 @@ export function getValidAttackTargets(
     getEffectiveAttack(attacker, { board: sideState.board, isAttacking: true }) <= 0
   ) {
     return { minionUids: [], canHitHero: false };
+  }
+
+  if (getWeeklyMutatorRules(state.mutator).disableTauntAndAllowFreeAttack) {
+    return {
+      minionUids: oppState.board.map((m) => m.uid),
+      canHitHero: true,
+    };
   }
 
   const tauntTargets = oppState.board.filter((m) => m.taunt).map((m) => m.uid);

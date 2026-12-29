@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Award,
+  Castle,
   CheckCircle2,
   ChevronDown,
   Clock,
@@ -18,6 +19,7 @@ import {
   Pencil,
   Shield,
   ShieldCheck,
+  Shuffle,
   Skull,
   Smile,
   Sparkles,
@@ -48,6 +50,7 @@ import {
   canPlayHandCard,
   chooseNextAiAction,
   createArenaMatch,
+  createTowerFloorMatch,
   endTurn,
   executeAttack,
   getEffectiveAttack,
@@ -136,6 +139,49 @@ import { PvpHubPanel, PvpPlayerSummaryCard } from './PvpHubPanel';
 import { PveMissionsWidget } from './PveMissionsWidget';
 import { ArenaSeasonCard } from './ArenaSeasonCard';
 import { PveStageClearsPanel } from './PveStageClearsBar';
+import { DraftModeCard } from './DraftModeCard';
+import { DraftSelectionView } from './DraftSelectionView';
+import { TowerBuffModal } from './TowerBuffModal';
+import { TowerModeCard } from './TowerModeCard';
+import { WeeklyMutatorCard } from './WeeklyMutatorCard';
+import {
+  createDraftSession,
+  isDraftComplete,
+  isDraftStageId,
+  pickDraftCard,
+  toDraftDeckEntries,
+  type DraftSessionState,
+} from '../game/draftMode';
+import {
+  advanceTowerRunWithBuff,
+  clearActiveTowerRun,
+  completeTowerFloorVictory,
+  createTowerRun,
+  isTowerStageId,
+  loadActiveTowerRun,
+  loadLocalTowerBestFloor,
+  saveActiveTowerRun,
+  saveLocalTowerBestFloor,
+  summarizeActiveTowerBuffs,
+  type TowerBuff,
+  type TowerEnemyScaling,
+  type TowerRunState,
+} from '../game/towerMode';
+import {
+  fetchTowerRanking,
+  recordTowerFloor,
+  type TowerRankingEntry,
+} from '../services/tower';
+import {
+  getWeeklyMutatorById,
+  getWeeklyMutatorChallenge,
+  getWeeklyMutatorWeekInfo,
+  isWeeklyMutatorStageId,
+  loadLocalWeeklyMutatorRecord,
+  saveLocalWeeklyMutatorRecord,
+  type WeeklyMutatorId,
+  type WeeklyMutatorLocalRecord,
+} from '../game/weeklyMutator';
 import { BattleTutorialModal } from './BattleTutorialModal';
 import { CardArtwork } from './CardArtwork';
 import { ElementCrest, ElementIcon } from './ElementBadge';
@@ -212,7 +258,7 @@ interface BattleArenaProps {
   savedDecks: SavedDeck[];
   activeDeckId: string;
   clearedPveIds: string[];
-  profile?: Pick<PlayerProfile, 'id' | 'displayName' | 'avatarUrl' | 'level' | 'winsPvp' | 'isTestAccount'>;
+  profile?: Pick<PlayerProfile, 'id' | 'displayName' | 'avatarUrl' | 'level' | 'winsPvp' | 'bestTowerFloor' | 'isTestAccount'>;
   isSupabaseSignedIn?: boolean;
   initialPvpRoomCode?: string | null;
   onClearPvpRoomInvite?: () => void;
@@ -1066,8 +1112,26 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   onFinishBattle,
 }) => {
   const [selectedPreset, setSelectedPreset] = useState<OpponentPreset | null>(null);
+  const [activeMutatorId, setActiveMutatorId] = useState<WeeklyMutatorId | null>(null);
+  const [mutatorTooltipOpen, setMutatorTooltipOpen] = useState(false);
+  const [activeTowerRun, setActiveTowerRun] = useState<TowerRunState | null>(null);
+  const [towerInSession, setTowerInSession] = useState(false);
+  const [towerFloorScaling, setTowerFloorScaling] = useState<TowerEnemyScaling | null>(null);
+  const [towerBuffModalRun, setTowerBuffModalRun] = useState<TowerRunState | null>(null);
+  const [towerTooltipOpen, setTowerTooltipOpen] = useState(false);
+  const [towerExitConfirmOpen, setTowerExitConfirmOpen] = useState(false);
+  const [towerRanking, setTowerRanking] = useState<TowerRankingEntry[]>([]);
+  const [towerRankingLoading, setTowerRankingLoading] = useState(false);
+  const [towerRankingError, setTowerRankingError] = useState<string | null>(null);
+  const [towerRankingRefreshKey, setTowerRankingRefreshKey] = useState(0);
+  const [localTowerBestFloor, setLocalTowerBestFloor] = useState(0);
+  const [draftSession, setDraftSession] = useState<DraftSessionState | null>(null);
+  const [draftInSession, setDraftInSession] = useState(false);
+  const [draftTooltipOpen, setDraftTooltipOpen] = useState(false);
+  const [weeklyNowMs, setWeeklyNowMs] = useState<number>(() => Date.now());
+  const [weeklyLocalRecord, setWeeklyLocalRecord] = useState<WeeklyMutatorLocalRecord | null>(null);
   const [pvpRoom, setPvpRoom] = useState<PvpRoomRow | null>(null);
-  const [arenaTab, setArenaTab] = useState<'pvp' | 'pve'>('pvp');
+  const [arenaTab, setArenaTab] = useState<'pvp' | 'pve' | 'challenges'>('pvp');
   const [pvpHubRefreshKey, setPvpHubRefreshKey] = useState(0);
   const [openPvpRoomsCount, setOpenPvpRoomsCount] = useState(0);
   const [pvpPlayerSummary, setPvpPlayerSummary] = useState<{ rank: number | null; winsPvp: number }>({
@@ -1126,6 +1190,13 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     unlockedCreatorSerial?: number;
     unlockedCreatorCard?: boolean;
     isPvp?: boolean;
+    isWeeklyMutator?: boolean;
+    isTower?: boolean;
+    isDraft?: boolean;
+    towerFloor?: number;
+    towerFloorsCleared?: number;
+    towerBestFloor?: number;
+    mutatorName?: string;
     opponentName?: string;
   } | null>(null);
   const [endingPhase, setEndingPhase] = useState<'idle' | 'cause' | 'modal'>('idle');
@@ -1156,6 +1227,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   const pvpReconnectAttemptedRef = useRef(false);
   const myUserIdRef = useRef<string>('');
   const catalogRef = useRef(catalog);
+  const towerLastPresetIdRef = useRef<string | undefined>(undefined);
   const emoteSeqRef = useRef(1);
   const playerEmoteTimerRef = useRef<number | null>(null);
   const enemyEmoteTimerRef = useRef<number | null>(null);
@@ -2434,6 +2506,11 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
       setEndingPhase('idle');
       setOutcome(null);
       setSelectedPreset(null);
+      setActiveMutatorId(null);
+      setMutatorTooltipOpen(false);
+      setDraftInSession(false);
+      setDraftTooltipOpen(false);
+      setDraftSession(null);
       setSelectedHandUid(null);
       setSelectedAttackerUid(null);
       setPreviewCard(null);
@@ -2594,9 +2671,14 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [coinTossPhase, isAnimating, match, pvpRoom, pvpTurnSecondsLeft]);
 
-  // Load collective PvE stage clears when viewing the PvE tab
+  // Load collective PvE stage clears when viewing the PvE or Desafios tab
   useEffect(() => {
-    if (match || arenaTab !== 'pve' || !isSupabaseConfigured || !isSupabaseSignedIn) {
+    if (
+      match ||
+      (arenaTab !== 'pve' && arenaTab !== 'challenges') ||
+      !isSupabaseConfigured ||
+      !isSupabaseSignedIn
+    ) {
       return;
     }
 
@@ -2627,6 +2709,96 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
       cancelled = true;
     };
   }, [arenaTab, isSupabaseSignedIn, match, pveClearsRefreshKey]);
+
+  const weeklyChallenge = useMemo(
+    () => getWeeklyMutatorChallenge(new Date(weeklyNowMs)),
+    [weeklyNowMs]
+  );
+  const weeklyMsRemaining = getWeeklyMutatorWeekInfo(
+    new Date(weeklyNowMs)
+  ).msUntilNextRotation;
+
+  useEffect(() => {
+    if (match || arenaTab !== 'challenges') return;
+    setWeeklyNowMs(Date.now());
+    const id = window.setInterval(() => {
+      setWeeklyNowMs(Date.now());
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [arenaTab, match]);
+
+  useEffect(() => {
+    const userId = profile?.id ?? 'local';
+    setWeeklyLocalRecord(
+      loadLocalWeeklyMutatorRecord(userId, weeklyChallenge.weekKey)
+    );
+  }, [profile?.id, weeklyChallenge.weekKey]);
+
+  // Load saved Tower run & personal best floor per user
+  useEffect(() => {
+    const userId = profile?.id ?? 'local';
+    setActiveTowerRun(loadActiveTowerRun(userId));
+    setLocalTowerBestFloor(loadLocalTowerBestFloor(userId));
+  }, [profile?.id]);
+
+  // Load Tower ranking when viewing the Desafios tab
+  useEffect(() => {
+    if (match || arenaTab !== 'challenges' || !isSupabaseConfigured || !isSupabaseSignedIn) {
+      return;
+    }
+
+    let cancelled = false;
+    setTowerRankingLoading(true);
+    setTowerRankingError(null);
+
+    fetchTowerRanking()
+      .then((entries) => {
+        if (cancelled) return;
+        setTowerRanking(entries);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setTowerRankingError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível carregar o ranking da Torre.'
+        );
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setTowerRankingLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [arenaTab, isSupabaseSignedIn, match, towerRankingRefreshKey]);
+
+  const effectiveTowerBestFloor = useMemo(() => {
+    const remoteProfileBest = profile?.bestTowerFloor ?? 0;
+    const rankBest = profile?.id
+      ? towerRanking.find((entry) => entry.id === profile.id)?.bestTowerFloor ?? 0
+      : 0;
+    return Math.max(localTowerBestFloor, remoteProfileBest, rankBest);
+  }, [localTowerBestFloor, profile?.bestTowerFloor, profile?.id, towerRanking]);
+
+  const weeklyCollectiveSummary = pveClearsByStage[weeklyChallenge.stageId];
+  const weeklyRemoteBestRounds = useMemo(() => {
+    if (!profile?.id || !weeklyCollectiveSummary) return null;
+    const found = weeklyCollectiveSummary.clears.find(
+      (entry) => entry.userId === profile.id
+    );
+    return found ? found.rounds : null;
+  }, [profile?.id, weeklyCollectiveSummary]);
+
+  const weeklyBestRounds = useMemo(() => {
+    const localRounds = weeklyLocalRecord?.bestRounds ?? null;
+    if (localRounds !== null && weeklyRemoteBestRounds !== null) {
+      return Math.min(localRounds, weeklyRemoteBestRounds);
+    }
+    return localRounds ?? weeklyRemoteBestRounds;
+  }, [weeklyLocalRecord, weeklyRemoteBestRounds]);
 
   // Trigger 2-phase win/loss choreography when match.winner appears (after pending impact animations finish)
   useEffect(() => {
@@ -2675,7 +2847,53 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         });
       } else if (selectedPreset) {
         const safeTurns = normalizePveRounds(match.turnNumber);
-        if (won && !profile?.isTestAccount) {
+        const isTower = isTowerStageId(selectedPreset.id) && towerInSession;
+        const isDraft = isDraftStageId(selectedPreset.id) && draftInSession;
+        const isWeeklyMutator = isWeeklyMutatorStageId(selectedPreset.id);
+        const mutatorDef = isWeeklyMutator
+          ? getWeeklyMutatorById(activeMutatorId ?? weeklyChallenge.mutator.id)
+          : undefined;
+        const userId = profile?.id ?? 'local';
+        let nextTowerBest = effectiveTowerBestFloor;
+
+        if (isTower && activeTowerRun) {
+          if (won) {
+            nextTowerBest = saveLocalTowerBestFloor(userId, activeTowerRun.currentFloor);
+            setLocalTowerBestFloor(nextTowerBest);
+            if (!profile?.isTestAccount && isSupabaseConfigured && isSupabaseSignedIn) {
+              void recordTowerFloor(activeTowerRun.currentFloor)
+                .then((serverBest) => {
+                  if (serverBest > 0) {
+                    setLocalTowerBestFloor((prev) => Math.max(prev, serverBest));
+                  }
+                  setTowerRankingRefreshKey((k) => k + 1);
+                })
+                .catch(() => {
+                  // Recorde local já salvo; evita bloquear fluxo de escolha de buff
+                });
+            }
+            const nextRun = completeTowerFloorVictory(activeTowerRun, match.player.heroHp, {
+              lastPresetId: towerLastPresetIdRef.current,
+            });
+            saveActiveTowerRun(userId, nextRun);
+            setActiveTowerRun(nextRun);
+            setTowerBuffModalRun(nextRun);
+          } else {
+            clearActiveTowerRun(userId);
+            setActiveTowerRun(null);
+            setTowerBuffModalRun(null);
+          }
+        } else if (won && isWeeklyMutator) {
+          const savedRecord = saveLocalWeeklyMutatorRecord(userId, {
+            weekKey: weeklyChallenge.weekKey,
+            bestRounds: safeTurns,
+            clearedAt: new Date().toISOString(),
+            mutatorId: mutatorDef?.id ?? weeklyChallenge.mutator.id,
+            basePresetId: weeklyChallenge.basePreset.id,
+          });
+          setWeeklyLocalRecord(savedRecord);
+        }
+        if (won && !isTower && !isDraft && !profile?.isTestAccount) {
           const optimisticEntry = {
             stageId: selectedPreset.id,
             userId: profile?.id ?? 'local-player',
@@ -2691,8 +2909,8 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           opponentId: selectedPreset.id,
           won,
           turns: safeTurns,
-          rewardCoins: selectedPreset.rewardCoins,
-          rewardXp: selectedPreset.rewardXp,
+          rewardCoins: isTower || isDraft ? 0 : selectedPreset.rewardCoins,
+          rewardXp: isTower || isDraft ? 0 : selectedPreset.rewardXp,
         }).then((res) => {
           setOutcome({
             won,
@@ -2705,6 +2923,14 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
             unlockedCreatorSerial: res.unlockedCreatorSerial,
             unlockedCreatorCard: res.unlockedCreatorCard,
             isPvp: false,
+            isWeeklyMutator,
+            isTower,
+            isDraft,
+            towerFloor: isTower && activeTowerRun ? activeTowerRun.currentFloor : undefined,
+            towerFloorsCleared:
+              isTower && activeTowerRun ? activeTowerRun.floorsCleared : undefined,
+            towerBestFloor: isTower ? nextTowerBest : undefined,
+            mutatorName: mutatorDef?.name,
             opponentName: selectedPreset.name,
           });
         });
@@ -2771,7 +2997,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [coinTossPhase, isAnimating, match, pvpRoom, selectedPreset]);
 
-  const startBattle = (preset: OpponentPreset) => {
+  const startBattle = (preset: OpponentPreset, mutator?: WeeklyMutatorId) => {
     if (!isDeckReady) {
       soundFx.playClick();
       setDeckValidationError(
@@ -2791,6 +3017,16 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     endingSequenceStartedRef.current = false;
     setEndingPhase('idle');
     setSelectedPreset(preset);
+    setActiveMutatorId(mutator ?? null);
+    setMutatorTooltipOpen(false);
+    setTowerInSession(false);
+    setTowerFloorScaling(null);
+    setTowerBuffModalRun(null);
+    setTowerTooltipOpen(false);
+    setTowerExitConfirmOpen(false);
+    setDraftInSession(false);
+    setDraftTooltipOpen(false);
+    setDraftSession(null);
     setOutcome(null);
     setSelectedHandUid(null);
     setSelectedAttackerUid(null);
@@ -2802,6 +3038,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
       playerCards: playerDeckEntries,
       playerAccessory: playerAccessoryEntry,
       enemyCards,
+      ...(mutator ? { mutator } : {}),
     });
     setMatch(created);
     setCoinTossPhase('flipping');
@@ -2812,6 +3049,211 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
       soundFx.playCardFlip();
     }, 850);
     coinTimersRef.current = [t1];
+  };
+
+  const resolveTowerDeckEntries = (run: TowerRunState): {
+    cards: DeckCardEntry[];
+    accessory: DeckCardEntry | null;
+  } => {
+    const resolved = run.deckCardIds
+      .map((id) => {
+        const card = catalog.find((c) => c.id === id);
+        if (!card) return null;
+        return { card, stage: inventory[id]?.stage ?? 1 } satisfies DeckCardEntry;
+      })
+      .filter((entry): entry is DeckCardEntry => Boolean(entry));
+
+    const cards = resolved.length > 0 ? resolved : playerDeckEntries;
+
+    const validAccessoryId = run.deckAccessoryCardId
+      ? sanitizeAccessoryId(run.deckAccessoryCardId, inventory, catalog)
+      : null;
+    const accessoryCard = validAccessoryId
+      ? catalog.find((c) => c.id === validAccessoryId)
+      : undefined;
+    const accessory: DeckCardEntry | null = accessoryCard
+      ? { card: accessoryCard, stage: inventory[validAccessoryId!]?.stage ?? 1 }
+      : null;
+
+    return { cards, accessory };
+  };
+
+  const launchTowerFloorBattle = (run: TowerRunState) => {
+    const { cards, accessory } = resolveTowerDeckEntries(run);
+    const { match: created, encounter } = createTowerFloorMatch({
+      run,
+      playerCards: cards,
+      playerAccessory: accessory,
+      catalog,
+    });
+
+    towerLastPresetIdRef.current = encounter.basePreset.id;
+    setDeckValidationError(null);
+    setExpandedPveStageId(null);
+    clearCoinTimers();
+    clearEndBattleTimer();
+    resetAnimVisuals();
+    clearPvpSocialState();
+    lastEventIdRef.current = 0;
+    outcomeSubmittedRef.current = false;
+    endingSequenceStartedRef.current = false;
+    setEndingPhase('idle');
+    setSelectedPreset(encounter.battlePreset);
+    setActiveMutatorId(null);
+    setMutatorTooltipOpen(false);
+    setTowerInSession(true);
+    setTowerFloorScaling(encounter.scaling);
+    setTowerBuffModalRun(null);
+    setTowerTooltipOpen(false);
+    setTowerExitConfirmOpen(false);
+    setDraftInSession(false);
+    setDraftTooltipOpen(false);
+    setDraftSession(null);
+    setOutcome(null);
+    setSelectedHandUid(null);
+    setSelectedAttackerUid(null);
+    setPreviewCard(null);
+    setActiveSynergyTooltip(null);
+    setMatch(created);
+    setCoinTossPhase('flipping');
+    soundFx.playCardFlip();
+
+    const t1 = window.setTimeout(() => {
+      setCoinTossPhase('result');
+      soundFx.playCardFlip();
+    }, 850);
+    coinTimersRef.current = [t1];
+  };
+
+  const startNewTowerRun = () => {
+    if (!isDeckReady) {
+      soundFx.playClick();
+      setDeckValidationError(
+        `Deck "${activeDeck?.name ?? 'Atual'}" incompleto (${activeDeckIds.length}/${MAX_DECK_SIZE}). Complete ${MAX_DECK_SIZE}/${MAX_DECK_SIZE} cartas em Meus Decks antes de entrar na Torre.`
+      );
+      return;
+    }
+
+    const userId = profile?.id ?? 'local';
+    const newRun = createTowerRun({
+      deckId: activeDeck?.id ?? 'active',
+      deckCardIds: activeDeckIds,
+      deckAccessoryCardId: playerAccessoryEntry?.card.id ?? null,
+    });
+    saveActiveTowerRun(userId, newRun);
+    setActiveTowerRun(newRun);
+    launchTowerFloorBattle(newRun);
+  };
+
+  const continueSavedTowerRun = () => {
+    if (!activeTowerRun) {
+      startNewTowerRun();
+      return;
+    }
+    if (activeTowerRun.phase === 'choose_buff') {
+      soundFx.playClick();
+      setTowerBuffModalRun(activeTowerRun);
+      return;
+    }
+    launchTowerFloorBattle(activeTowerRun);
+  };
+
+  const handleConfirmTowerBuff = (buff: TowerBuff) => {
+    const sourceRun = towerBuffModalRun ?? activeTowerRun;
+    if (!sourceRun) return;
+    const userId = profile?.id ?? 'local';
+    const nextRun = advanceTowerRunWithBuff(sourceRun, buff);
+    saveActiveTowerRun(userId, nextRun);
+    setActiveTowerRun(nextRun);
+    setTowerBuffModalRun(null);
+    soundFx.playClick();
+    launchTowerFloorBattle(nextRun);
+  };
+
+  const handleSaveTowerBuffAndExit = () => {
+    setTowerBuffModalRun(null);
+    exitBattle();
+  };
+
+  const handleAbandonTowerRun = () => {
+    const userId = profile?.id ?? 'local';
+    clearActiveTowerRun(userId);
+    setActiveTowerRun(null);
+    setTowerBuffModalRun(null);
+    setTowerExitConfirmOpen(false);
+    if (towerInSession) {
+      exitBattle();
+    }
+  };
+
+  const handleStartDraft = () => {
+    soundFx.playClick();
+    setDeckValidationError(null);
+    setExpandedPveStageId(null);
+    setDraftSession(createDraftSession({ catalog }));
+    setDraftInSession(false);
+    setDraftTooltipOpen(false);
+  };
+
+  const handlePickDraftCard = (cardId: string) => {
+    soundFx.playCardFlip();
+    setDraftSession((prev) => (prev ? pickDraftCard(prev, cardId, catalog) : prev));
+  };
+
+  const handleCancelDraft = () => {
+    soundFx.playClick();
+    setDraftSession(null);
+    setDraftInSession(false);
+    setDraftTooltipOpen(false);
+  };
+
+  const handleLaunchDraftBattle = () => {
+    if (!draftSession || !isDraftComplete(draftSession)) return;
+
+    setDeckValidationError(null);
+    setExpandedPveStageId(null);
+    clearCoinTimers();
+    clearEndBattleTimer();
+    resetAnimVisuals();
+    clearPvpSocialState();
+    lastEventIdRef.current = 0;
+    outcomeSubmittedRef.current = false;
+    endingSequenceStartedRef.current = false;
+    setEndingPhase('idle');
+    setSelectedPreset(draftSession.battlePreset);
+    setActiveMutatorId(null);
+    setMutatorTooltipOpen(false);
+    setTowerInSession(false);
+    setTowerFloorScaling(null);
+    setTowerBuffModalRun(null);
+    setTowerTooltipOpen(false);
+    setTowerExitConfirmOpen(false);
+    setDraftInSession(true);
+    setDraftTooltipOpen(false);
+    setOutcome(null);
+    setSelectedHandUid(null);
+    setSelectedAttackerUid(null);
+    setPreviewCard(null);
+    setActiveSynergyTooltip(null);
+
+    const created = createArenaMatch({
+      playerCards: toDraftDeckEntries(draftSession.pickedCards),
+      enemyCards: toDraftDeckEntries(draftSession.botDeck),
+    });
+    setMatch(created);
+    setCoinTossPhase('flipping');
+    soundFx.playCardFlip();
+
+    const t1 = window.setTimeout(() => {
+      setCoinTossPhase('result');
+      soundFx.playCardFlip();
+    }, 850);
+    coinTimersRef.current = [t1];
+  };
+
+  const handleStartNewDraftAfterMatch = () => {
+    exitBattle();
+    setDraftSession(createDraftSession({ catalog }));
   };
 
   const confirmCoinToss = () => {
@@ -2852,6 +3294,16 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     setEndingPhase('idle');
     setCoinTossPhase('done');
     setSelectedPreset(null);
+    setActiveMutatorId(null);
+    setMutatorTooltipOpen(false);
+    setTowerInSession(false);
+    setTowerFloorScaling(null);
+    setTowerBuffModalRun(null);
+    setTowerTooltipOpen(false);
+    setTowerExitConfirmOpen(false);
+    setDraftInSession(false);
+    setDraftTooltipOpen(false);
+    setDraftSession(null);
     setPvpRoom(null);
     setPvpConcedeConfirmOpen(false);
     setPvpStatusNotice(null);
@@ -2911,6 +3363,17 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
 
   // === LOBBY SCREEN ===
   if ((!selectedPreset && !pvpRoom) || !match) {
+    if (draftSession) {
+      return (
+        <DraftSelectionView
+          session={draftSession}
+          onPickCard={handlePickDraftCard}
+          onStartBattle={handleLaunchDraftBattle}
+          onCancel={handleCancelDraft}
+        />
+      );
+    }
+
     return (
       <section aria-label="Arena de Batalha" className="w-full max-w-6xl mx-auto space-y-4">
         <div className="flex items-center justify-between gap-3">
@@ -2948,7 +3411,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
               <div
                 role="tablist"
                 aria-label="Modo da Arena"
-                className="grid grid-cols-2 gap-1 w-full"
+                className="grid grid-cols-3 gap-1 w-full"
               >
                 <button
                   type="button"
@@ -2960,7 +3423,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                     setExpandedPveStageId(null);
                     setArenaTab('pvp');
                   }}
-                  className={`arena-clip-chamfer-sm min-h-[38px] px-4 text-xs font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                  className={`arena-clip-chamfer-sm min-h-[38px] min-w-0 px-2 sm:px-3 text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                     arenaTab === 'pvp'
                       ? 'bg-sky-400 text-[#070913]'
                       : 'text-slate-300 hover:text-white hover:bg-white/5'
@@ -2991,7 +3454,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                     soundFx.playClick();
                     setArenaTab('pve');
                   }}
-                  className={`arena-clip-chamfer-sm min-h-[38px] px-4 text-xs font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                  className={`arena-clip-chamfer-sm min-h-[38px] min-w-0 px-2 sm:px-3 text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                     arenaTab === 'pve'
                       ? 'bg-[#C89B3C] text-[#070913]'
                       : 'text-slate-300 hover:text-white hover:bg-white/5'
@@ -3006,12 +3469,32 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                   >
                     {clearedPveIds.length}/{OPPONENT_PRESETS.length}
                   </span>
-                  {arenaTab !== 'pve' && hasClaimableMission(shopState) && (
+                  {arenaTab === 'pvp' && hasClaimableMission(shopState) && (
                     <span
                       aria-label="Missão pronta para resgatar"
                       className="w-1.5 h-1.5 rounded-full bg-[#F6E2A5] animate-pulse shrink-0"
                     />
                   )}
+                </button>
+
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={arenaTab === 'challenges'}
+                  data-testid="arena-tab-challenges"
+                  onClick={() => {
+                    soundFx.playClick();
+                    setExpandedPveStageId(null);
+                    setArenaTab('challenges');
+                  }}
+                  className={`arena-clip-chamfer-sm min-h-[38px] min-w-0 px-2 sm:px-3 text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                    arenaTab === 'challenges'
+                      ? 'bg-[#E5C16C] text-[#070913]'
+                      : 'text-slate-300 hover:text-white hover:bg-white/5'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>Desafios</span>
                 </button>
               </div>
             </ArenaChamferPlate>
@@ -3089,6 +3572,20 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                 }}
                 className="w-full h-full"
               />
+            </div>
+          ) : arenaTab === 'challenges' ? (
+            /* Na aba Desafios: cabeçalho enxuto com Missões (sem banner da Temporada 1) */
+            <div className="w-full min-w-0 lg:col-span-2 flex flex-col">
+              {onClaimMission && (
+                <PveMissionsWidget
+                  shopState={shopState ?? null}
+                  loading={Boolean(missionsLoading)}
+                  busyAction={missionBusyAction ?? null}
+                  feedback={missionFeedback ?? null}
+                  onClaimMission={onClaimMission}
+                  onRefresh={onRefreshMissions}
+                />
+              )}
             </div>
           ) : (
             <>
@@ -3205,8 +3702,56 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
             hidePlayerSummary
             onPlayerSummaryChange={setPvpPlayerSummary}
           />
+        ) : arenaTab === 'challenges' ? (
+          /* Aba Desafios: exclusivamente Mutador da Semana, Torre Infinita e Draft Aleatório */
+          <div className="space-y-2.5" data-testid="arena-challenges-panel">
+            {pveClearsError && (
+              <div
+                role="alert"
+                data-testid="pve-clears-error-banner"
+                className="rounded-lg bg-rose-950/45 border border-rose-500/40 px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-rose-100"
+              >
+                <span className="truncate">Erro ao carregar clears: {pveClearsError}</span>
+                <button
+                  type="button"
+                  onClick={() => setPveClearsRefreshKey((k) => k + 1)}
+                  className="shrink-0 font-bold text-rose-200 hover:text-white underline underline-offset-2 cursor-pointer"
+                >
+                  Tentar novamente
+                </button>
+              </div>
+            )}
+
+            <WeeklyMutatorCard
+              challenge={weeklyChallenge}
+              msUntilNextRotation={weeklyMsRemaining}
+              playerBestRounds={weeklyBestRounds}
+              clearsSummary={weeklyCollectiveSummary}
+              currentUserId={profile?.id}
+              isArenaUnlocked={isArenaUnlocked}
+              onChallenge={() =>
+                startBattle(weeklyChallenge.battlePreset, weeklyChallenge.mutator.id)
+              }
+            />
+
+            <TowerModeCard
+              bestFloor={effectiveTowerBestFloor}
+              activeRun={activeTowerRun}
+              ranking={towerRanking}
+              rankingLoading={towerRankingLoading}
+              rankingError={towerRankingError}
+              currentUserId={profile?.id}
+              isTestAccount={profile?.isTestAccount}
+              isArenaUnlocked={isArenaUnlocked}
+              onStartNewRun={startNewTowerRun}
+              onContinueRun={continueSavedTowerRun}
+              onAbandonRun={handleAbandonTowerRun}
+            />
+
+            <DraftModeCard onStartDraft={handleStartDraft} />
+          </div>
         ) : (
-          /* Opponents Grid (PvE) */
+          /* Opponents Grid (PvE — somente fases da Temporada) */
           <div className="space-y-3">
             {pveClearsError && (
               <div
@@ -3481,12 +4026,28 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         )}
 
         <BattleTutorialModal open={tutorialOpen} onClose={handleCloseTutorial} />
+
+        {towerBuffModalRun && (
+          <TowerBuffModal
+            run={towerBuffModalRun}
+            onConfirmBuff={handleConfirmTowerBuff}
+            onSaveAndExit={handleSaveTowerBuffAndExit}
+          />
+        )}
       </section>
     );
   }
 
   // === ACTIVE 100dvh VERTICAL ARENA BATTLEFIELD ===
   const isPvpMatch = Boolean(pvpRoom);
+  const isTowerMatch = towerInSession && Boolean(activeTowerRun);
+  const isDraftMatch =
+    draftInSession && Boolean(selectedPreset && isDraftStageId(selectedPreset.id));
+  const activeTowerBuffSummary =
+    isTowerMatch && activeTowerRun
+      ? summarizeActiveTowerBuffs(activeTowerRun.buffs)
+      : [];
+  const activeMutatorDef = match.mutator ? getWeeklyMutatorById(match.mutator) : undefined;
   const opponentDisplayName = pvpRoom
     ? getPvpOpponentInfo(pvpRoom).opponentName
     : selectedPreset?.name ?? 'Oponente';
@@ -3600,6 +4161,9 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         if (selectedHandUid) setSelectedHandUid(null);
         if (selectedAttackerUid) setSelectedAttackerUid(null);
         if (activeSynergyTooltip) setActiveSynergyTooltip(null);
+        if (mutatorTooltipOpen) setMutatorTooltipOpen(false);
+        if (towerTooltipOpen) setTowerTooltipOpen(false);
+        if (draftTooltipOpen) setDraftTooltipOpen(false);
         if (emoteMenuOpen) setEmoteMenuOpen(false);
       }}
       className={`h-[100dvh] w-full max-w-md mx-auto flex flex-col justify-between overflow-hidden select-none px-2.5 pt-2 pb-3 arena-board-bg relative ${
@@ -3677,10 +4241,18 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
 
           <button
             type="button"
-            aria-label={isPvpMatch && !match.winner ? 'Desistir da partida PvP' : 'Recuar da batalha'}
+            aria-label={
+              isPvpMatch && !match.winner
+                ? 'Desistir da partida PvP'
+                : isTowerMatch && !match.winner
+                ? 'Sair ou abandonar a Torre Infinita'
+                : 'Recuar da batalha'
+            }
             onClick={() => {
               if (isPvpMatch && !match.winner) {
                 setPvpConcedeConfirmOpen(true);
+              } else if (isTowerMatch && !match.winner) {
+                setTowerExitConfirmOpen(true);
               } else {
                 exitBattle();
               }
@@ -3818,6 +4390,161 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           )}
         </AnimatePresence>
       </header>
+
+      {/* Pílula discreta do Mutador da Semana ou Torre Infinita ativa */}
+      {isTowerMatch && activeTowerRun && (
+        <div className="relative z-30 shrink-0 flex justify-center pt-0.5 pb-0.5">
+          <button
+            type="button"
+            data-testid="arena-active-tower-pill"
+            aria-expanded={towerTooltipOpen}
+            onClick={(e) => {
+              e.stopPropagation();
+              setTowerTooltipOpen((prev) => !prev);
+            }}
+            className="h-[22px] max-w-full rounded-full bg-[#131C3A]/95 hover:bg-[#1B2750] border border-[#E5C16C]/70 px-2.5 flex items-center gap-1.5 text-[10px] font-bold text-[#FFF2C2] shadow-md backdrop-blur-xs cursor-pointer transition-colors"
+          >
+            <Castle className="w-2.5 h-2.5 text-[#E5C16C] shrink-0" aria-hidden="true" />
+            <span className="font-mono-num whitespace-nowrap">
+              Andar {activeTowerRun.currentFloor}
+            </span>
+            {activeTowerRun.buffs.length > 0 && (
+              <>
+                <span className="text-slate-500">·</span>
+                <Sparkles className="w-2.5 h-2.5 text-sky-300 shrink-0" aria-hidden="true" />
+                <span className="font-mono-num text-sky-200 whitespace-nowrap">
+                  {activeTowerRun.buffs.length}{' '}
+                  {activeTowerRun.buffs.length === 1 ? 'buff' : 'buffs'}
+                </span>
+              </>
+            )}
+          </button>
+
+          {towerTooltipOpen && (
+            <div
+              role="tooltip"
+              data-testid="arena-active-tower-tooltip"
+              onClick={(e) => e.stopPropagation()}
+              className="absolute top-full mt-1 left-1/2 -translate-x-1/2 z-40 w-[264px] max-w-[92vw] rounded-xl bg-[#0B1024]/95 border border-[#C89B3C]/75 px-3 py-2.5 shadow-2xl backdrop-blur-md text-left space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#F6E2A5]">
+                  Torre Infinita · Andar {activeTowerRun.currentFloor}
+                </p>
+                <span className="text-[10px] font-mono-num text-rose-200">
+                  HP {match.player.heroHp}/{match.player.maxHeroHp}
+                </span>
+              </div>
+
+              {towerFloorScaling &&
+                (towerFloorScaling.bonusHeroHp > 0 ||
+                  towerFloorScaling.bonusMinionAtk > 0 ||
+                  towerFloorScaling.bonusMinionHp > 0) && (
+                  <p className="text-[10px] text-amber-200/95 leading-snug">
+                    Escalonamento inimigo:{' '}
+                    {[
+                      towerFloorScaling.bonusHeroHp > 0
+                        ? `+${towerFloorScaling.bonusHeroHp} HP Herói`
+                        : null,
+                      towerFloorScaling.bonusMinionAtk > 0
+                        ? `+${towerFloorScaling.bonusMinionAtk} ATQ`
+                        : null,
+                      towerFloorScaling.bonusMinionHp > 0
+                        ? `+${towerFloorScaling.bonusMinionHp} Vida`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
+
+              {activeTowerBuffSummary.length > 0 ? (
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {activeTowerBuffSummary.map(({ buff, count }) => (
+                    <span
+                      key={buff.id}
+                      className="rounded-md bg-[#121D3D] border border-[#E5C16C]/45 px-1.5 py-0.5 text-[10px] font-semibold text-[#FFF2C2]"
+                    >
+                      {count > 1 ? `${count}x ` : ''}
+                      {buff.shortLabel}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[10px] text-slate-300">
+                  Nenhum buff permanente ativo ainda.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!isTowerMatch && activeMutatorDef && (
+        <div className="relative z-30 shrink-0 flex justify-center pt-0.5 pb-0.5">
+          <button
+            type="button"
+            data-testid="arena-active-mutator-pill"
+            aria-expanded={mutatorTooltipOpen}
+            onClick={(e) => {
+              e.stopPropagation();
+              setMutatorTooltipOpen((prev) => !prev);
+            }}
+            className="h-[22px] max-w-full rounded-full bg-[#131C3A]/95 hover:bg-[#1B2750] border border-[#E5C16C]/70 px-2.5 flex items-center gap-1 text-[10px] font-bold text-[#FFF2C2] shadow-md backdrop-blur-xs cursor-pointer transition-colors"
+          >
+            <Sparkles className="w-2.5 h-2.5 text-[#E5C16C] shrink-0" aria-hidden="true" />
+            <span className="truncate">Mutador: {activeMutatorDef.name}</span>
+          </button>
+
+          {mutatorTooltipOpen && (
+            <div
+              role="tooltip"
+              onClick={(e) => e.stopPropagation()}
+              className="absolute top-full mt-1 left-1/2 -translate-x-1/2 z-40 w-[260px] max-w-[90vw] rounded-xl bg-[#0B1024]/95 border border-[#C89B3C]/75 px-3 py-2 shadow-2xl backdrop-blur-md text-center"
+            >
+              <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#F6E2A5]">
+                {activeMutatorDef.name}
+              </p>
+              <p className="text-[11px] text-slate-200 leading-snug mt-0.5">
+                {activeMutatorDef.shortDesc}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {!isTowerMatch && !activeMutatorDef && isDraftMatch && (
+        <div className="relative z-30 shrink-0 flex justify-center pt-0.5 pb-0.5">
+          <button
+            type="button"
+            data-testid="arena-active-draft-pill"
+            aria-expanded={draftTooltipOpen}
+            onClick={(e) => {
+              e.stopPropagation();
+              setDraftTooltipOpen((prev) => !prev);
+            }}
+            className="h-[22px] max-w-full rounded-full bg-[#131C3A]/95 hover:bg-[#1B2750] border border-[#E5C16C]/70 px-2.5 flex items-center gap-1 text-[10px] font-bold text-[#FFF2C2] shadow-md backdrop-blur-xs cursor-pointer transition-colors"
+          >
+            <Shuffle className="w-2.5 h-2.5 text-[#E5C16C] shrink-0" aria-hidden="true" />
+            <span className="truncate">Draft Aleatório</span>
+          </button>
+
+          {draftTooltipOpen && (
+            <div
+              role="tooltip"
+              onClick={(e) => e.stopPropagation()}
+              className="absolute top-full mt-1 left-1/2 -translate-x-1/2 z-40 w-[260px] max-w-[90vw] rounded-xl bg-[#0B1024]/95 border border-[#C89B3C]/75 px-3 py-2 shadow-2xl backdrop-blur-md text-center"
+            >
+              <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#F6E2A5]">
+                Draft Aleatório
+              </p>
+              <p className="text-[11px] text-slate-200 leading-snug mt-0.5">
+                Deck temporário de 8 cartas vs. Bot aleatório · 0 moedas extras · Conta para Missões.
+              </p>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 2. FAIXA CAMPO INIMIGO: Moldura sutil + Até 4 cartas em miniatura (clicável para ataque direto quando válido) */}
       <div
@@ -5243,8 +5970,62 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         </div>
       )}
 
+      {/* Confirmação de saída/desistência na Torre Infinita */}
+      {towerExitConfirmOpen && isTowerMatch && activeTowerRun && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Opções de saída da Torre Infinita"
+          data-testid="tower-exit-dialog"
+          className="fixed inset-0 z-50 bg-[#040712]/80 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-xs rounded-2xl bg-[#0C1226] border border-[#C89B3C]/65 p-5 space-y-3.5 text-center shadow-2xl">
+            <h3 className="font-display text-lg font-bold text-[#F6E2A5]">
+              Andar {activeTowerRun.currentFloor} da Torre
+            </h3>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Você pode pausar e continuar depois (com o progresso salvo) ou desistir desta run.
+            </p>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => setTowerExitConfirmOpen(false)}
+                className="min-h-[40px] rounded-xl bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913] text-xs font-extrabold cursor-pointer transition-colors"
+              >
+                Continuar batalhando
+              </button>
+              <button
+                type="button"
+                data-testid="tower-pause-exit-btn"
+                onClick={exitBattle}
+                className="min-h-[40px] rounded-xl bg-[#161E3D] hover:bg-[#222E5A] text-slate-100 text-xs font-bold border border-slate-600/80 cursor-pointer transition-colors"
+              >
+                Salvar e voltar ao lobby
+              </button>
+              <button
+                type="button"
+                data-testid="tower-confirm-abandon-btn"
+                onClick={handleAbandonTowerRun}
+                className="min-h-[38px] rounded-xl bg-rose-950/70 hover:bg-rose-900/80 border border-rose-500/50 text-rose-200 text-xs font-bold cursor-pointer transition-colors"
+              >
+                Desistir da run
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tempo 2 — Modal de Escolha de Buff da Torre (ao vencer um andar) */}
+      {endingPhase === 'modal' && outcome?.isTower && outcome.won && towerBuffModalRun && (
+        <TowerBuffModal
+          run={towerBuffModalRun}
+          onConfirmBuff={handleConfirmTowerBuff}
+          onSaveAndExit={handleSaveTowerBuffAndExit}
+        />
+      )}
+
       {/* Tempo 2 — Modal Final (Vitória / Derrota) */}
-      {endingPhase === 'modal' && outcome && (
+      {endingPhase === 'modal' && outcome && !(outcome.isTower && outcome.won && towerBuffModalRun) && (
         <div
           role="dialog"
           aria-modal="true"
@@ -5323,6 +6104,72 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                 className="rounded-lg bg-[#070B18] border border-sky-400/45 p-3 text-xs font-bold text-sky-200"
               >
                 0 moedas · 0 XP (Duelo Amistoso)
+              </div>
+            ) : outcome.isDraft ? (
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  data-testid="end-battle-replay-btn"
+                  onClick={handleStartNewDraftAfterMatch}
+                  className="min-h-[44px] rounded-lg font-bold text-xs px-3 bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913] cursor-pointer transition-colors"
+                >
+                  Novo Draft
+                </button>
+                <button
+                  type="button"
+                  data-testid="end-battle-ok-btn"
+                  onClick={exitBattle}
+                  className="min-h-[44px] rounded-lg bg-[#161E3D] hover:bg-[#222E5A] text-slate-100 font-semibold text-xs px-3 border border-slate-600/80 cursor-pointer transition-colors"
+                >
+                  OK
+                </button>
+              </div>
+            ) : outcome.isTower ? (
+              <div
+                data-testid="tower-end-reward-label"
+                className="rounded-lg bg-[#070B18] border border-[#E5C16C]/50 p-3 space-y-1 text-center"
+              >
+                <p className="text-xs font-bold text-[#F6E2A5]">
+                  Torre Infinita · Andar {outcome.towerFloor ?? 1}
+                </p>
+                <p className="text-[11px] font-semibold text-slate-200">
+                  Andares vencidos: {outcome.towerFloorsCleared ?? 0}
+                  {outcome.towerBestFloor && outcome.towerBestFloor > 0
+                    ? ` · Melhor: Andar ${outcome.towerBestFloor}`
+                    : ''}
+                </p>
+                <p className="text-[11px] font-semibold text-sky-200">
+                  0 moedas extras · Conta para Missões
+                </p>
+              </div>
+            ) : outcome.isDraft ? (
+              <div
+                data-testid="draft-end-reward-label"
+                className="rounded-lg bg-[#070B18] border border-[#E5C16C]/50 p-3 space-y-1 text-center"
+              >
+                <p className="text-xs font-bold text-[#F6E2A5]">Draft Aleatório</p>
+                <p className="text-[11px] font-semibold text-sky-200">
+                  0 moedas extras · Conta para Missões
+                </p>
+              </div>
+            ) : outcome.isWeeklyMutator ? (
+              <div
+                data-testid="weekly-mutator-reward-label"
+                className="rounded-lg bg-[#070B18] border border-[#E5C16C]/50 p-3 space-y-1 text-center"
+              >
+                {outcome.mutatorName && (
+                  <p className="text-xs font-bold text-[#F6E2A5]">
+                    Mutador: {outcome.mutatorName}
+                  </p>
+                )}
+                <p className="text-[11px] font-semibold text-sky-200">
+                  0 moedas extras · Conta para Missões
+                </p>
+                {outcome.won && (
+                  <p className="text-[11px] font-mono-num text-emerald-300">
+                    Concluído em {formatPveRoundsLabel(outcome.turns)}
+                  </p>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-2.5 font-mono-num">
@@ -5418,12 +6265,53 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                   </div>
                 )}
               </div>
+            ) : outcome.isDraft ? (
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  data-testid="end-battle-replay-btn"
+                  onClick={handleStartNewDraftAfterMatch}
+                  className="min-h-[44px] rounded-lg font-bold text-xs px-3 bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913] cursor-pointer transition-colors"
+                >
+                  Novo Draft
+                </button>
+                <button
+                  type="button"
+                  data-testid="end-battle-ok-btn"
+                  onClick={exitBattle}
+                  className="min-h-[44px] rounded-lg bg-[#161E3D] hover:bg-[#222E5A] text-slate-100 font-semibold text-xs px-3 border border-slate-600/80 cursor-pointer transition-colors"
+                >
+                  OK
+                </button>
+              </div>
+            ) : outcome.isTower ? (
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  data-testid="end-battle-replay-btn"
+                  onClick={startNewTowerRun}
+                  className="min-h-[44px] rounded-lg font-bold text-xs px-3 bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913] cursor-pointer transition-colors"
+                >
+                  Nova Torre
+                </button>
+                <button
+                  type="button"
+                  data-testid="end-battle-ok-btn"
+                  onClick={exitBattle}
+                  className="min-h-[44px] rounded-lg bg-[#161E3D] hover:bg-[#222E5A] text-slate-100 font-semibold text-xs px-3 border border-slate-600/80 cursor-pointer transition-colors"
+                >
+                  OK
+                </button>
+              </div>
             ) : (
               <div className="grid grid-cols-2 gap-2.5 pt-1">
                 <button
                   type="button"
                   data-testid="end-battle-replay-btn"
-                  onClick={() => selectedPreset && startBattle(selectedPreset)}
+                  onClick={() =>
+                    selectedPreset &&
+                    startBattle(selectedPreset, activeMutatorId ?? undefined)
+                  }
                   className={`min-h-[44px] rounded-lg font-bold text-xs px-3 cursor-pointer transition-colors ${
                     outcome.won
                       ? 'bg-[#C89B3C] hover:bg-[#DFB24D] text-[#070913]'

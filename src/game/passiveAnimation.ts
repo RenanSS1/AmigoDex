@@ -139,6 +139,9 @@ export function resolvePassivePillLabel(
   if (event.badge === 'ENTRADA') {
     return '⚡ ENTRADA!';
   }
+  if (event.badge === 'MUTADOR') {
+    return '⚡ MUTADOR!';
+  }
   return '⚡ PASSIVA!';
 }
 

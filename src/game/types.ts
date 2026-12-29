@@ -77,6 +77,7 @@ export interface PlayerProfile {
   coins: number;
   winsPve: number;
   winsPvp: number;
+  bestTowerFloor?: number;
   creatorChallengeCleared: boolean;
   isAdmin: boolean;
   isTestAccount: boolean;

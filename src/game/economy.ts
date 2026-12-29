@@ -1,4 +1,7 @@
 import type { BattleMode, PlayerProfile } from './types';
+import { isDraftStageId } from './draftMode';
+import { isTowerStageId } from './towerMode';
+import { isWeeklyMutatorStageId } from './weeklyMutator';
 
 export const WEEKLY_COIN_PACK_COST = 100;
 export const WEEKLY_COIN_PACK_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
@@ -88,6 +91,20 @@ export function resolvePveBattleRewards(
   const clearedIds = Array.isArray(profile.clearedPveIds) ? profile.clearedPveIds : [];
 
   if (params.mode === 'pvp') {
+    return {
+      isFirstClear: false,
+      isTrainingReplay: false,
+      gainedCoins: 0,
+      gainedXp: 0,
+      nextClearedPveIds: clearedIds,
+    };
+  }
+
+  if (
+    isWeeklyMutatorStageId(params.opponentId) ||
+    isTowerStageId(params.opponentId) ||
+    isDraftStageId(params.opponentId)
+  ) {
     return {
       isFirstClear: false,
       isTrainingReplay: false,

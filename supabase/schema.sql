@@ -14,6 +14,7 @@ create table if not exists public.profiles (
   coins integer not null default 100,
   wins_pve integer not null default 0,
   wins_pvp integer not null default 0,
+  best_tower_floor integer not null default 0 check (best_tower_floor >= 0),
   creator_challenge_cleared boolean not null default false,
   is_admin boolean not null default false,
   is_test_account boolean not null default false,
@@ -34,11 +35,20 @@ alter table public.profiles add column if not exists packs_opened_count integer 
 alter table public.profiles add column if not exists packs_since_rare integer not null default 0;
 alter table public.profiles add column if not exists cleared_pve_ids text[] not null default '{}';
 alter table public.profiles add column if not exists is_test_account boolean not null default false;
+alter table public.profiles add column if not exists best_tower_floor integer not null default 0;
 alter table public.profiles drop column if exists is_whitelisted;
+
+alter table public.profiles drop constraint if exists profiles_best_tower_floor_check;
+alter table public.profiles add constraint profiles_best_tower_floor_check
+  check (best_tower_floor >= 0);
 
 create index if not exists idx_profiles_is_test_account
   on public.profiles (is_test_account)
   where is_test_account = true;
+
+create index if not exists idx_profiles_best_tower_floor
+  on public.profiles (best_tower_floor desc, level desc, display_name asc)
+  where is_test_account = false and best_tower_floor > 0;
 
 -- 2. Temporadas / Coleções
 create table if not exists public.seasons (
@@ -906,6 +916,74 @@ as $$
   order by c.stage_id asc, c.cleared_at asc, c.id asc;
 $$;
 
+-- 12d. RPCs da Torre Infinita (Ranking e Recorde — excluem contas de teste)
+create or replace function public.get_tower_ranking()
+returns table (
+  id uuid,
+  display_name text,
+  avatar_url text,
+  level integer,
+  best_tower_floor integer
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    p.id,
+    coalesce(nullif(trim(p.display_name), ''), 'Desafiante') as display_name,
+    p.avatar_url,
+    p.level,
+    p.best_tower_floor
+  from public.profiles p
+  where p.is_test_account = false
+    and p.best_tower_floor > 0
+  order by p.best_tower_floor desc, p.level desc, p.display_name asc;
+$$;
+
+create or replace function public.record_tower_floor(floor_reached int)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_current_best integer := 0;
+  v_new_best integer := 0;
+begin
+  if v_uid is null then
+    raise exception 'Usuário não autenticado';
+  end if;
+
+  if floor_reached is null or floor_reached < 1 then
+    raise exception 'floor_reached deve ser inteiro positivo';
+  end if;
+
+  select coalesce(p.best_tower_floor, 0)
+  into v_current_best
+  from public.profiles p
+  where p.id = v_uid
+  for update;
+
+  if not found then
+    raise exception 'Perfil não encontrado';
+  end if;
+
+  if floor_reached > v_current_best then
+    update public.profiles
+    set best_tower_floor = floor_reached
+    where id = v_uid
+    returning best_tower_floor into v_new_best;
+  else
+    v_new_best := v_current_best;
+  end if;
+
+  return coalesce(v_new_best, v_current_best);
+end;
+$$;
+
 -- 13. Row Level Security (RLS)
 alter table public.profiles enable row level security;
 alter table public.cards enable row level security;
@@ -1084,6 +1162,13 @@ revoke all on function public.get_pve_stage_clears_summary() from public;
 
 grant execute on function public.record_pve_stage_clear(text, int) to authenticated;
 grant execute on function public.get_pve_stage_clears_summary() to authenticated;
+
+-- Torre Infinita (Ranking e Recorde — restrito a usuários autenticados)
+revoke all on function public.get_tower_ranking() from public;
+revoke all on function public.record_tower_floor(int) from public;
+
+grant execute on function public.get_tower_ranking() to authenticated;
+grant execute on function public.record_tower_floor(int) to authenticated;
 
 -- ============================================================
 -- 15. Sistema de Missões (Diária & Semanal) + Loja com Vitrine Diária

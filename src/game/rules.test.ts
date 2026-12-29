@@ -70,11 +70,51 @@ import {
   saveAlbumPreferences,
   sanitizeAlbumPreferences,
 } from './albumPrefs';
+import {
+  formatWeeklyMutatorCountdown,
+  getWeeklyMutatorChallenge,
+  getWeeklyMutatorRules,
+  getWeeklyMutatorWeekInfo,
+  isWeeklyMutatorPairAllowed,
+  isWeeklyMutatorStageId,
+  loadLocalWeeklyMutatorRecord,
+  saveLocalWeeklyMutatorRecord,
+  WEEKLY_MUTATORS,
+} from './weeklyMutator';
 import { NEUTRAL_CARD_TILT, computeCardTilt } from './cardTilt';
+import {
+  DRAFT_DECK_SIZE,
+  DRAFT_LOW_COST_MAX,
+  DRAFT_MAX_COPIES_PER_CARD,
+  DRAFT_OPTIONS_PER_ROUND,
+  DRAFT_STAGE_ID,
+  createDraftSession,
+  generateDraftRoundOptions,
+  generateRandomBotDraftDeck,
+  getDraftEligiblePool,
+  isDraftComplete,
+  isDraftLowCostRound,
+  isDraftStageId,
+  pickDraftCard,
+  toDraftDeckEntries,
+} from './draftMode';
+import {
+  advanceTowerRunWithBuff,
+  aggregateTowerBuffs,
+  completeTowerFloorVictory,
+  createTowerRun,
+  getTowerBuffById,
+  getTowerEnemyScaling,
+  getTowerFloorStageId,
+  isTowerStageId,
+  rollTowerBuffChoices,
+} from './towerMode';
+import { findPlayerTowerRank, mapTowerRankingRows } from '../services/tower';
 import {
   chooseNextAiAction,
   concedeMatch,
   createArenaMatch,
+  createTowerFloorMatch,
   endTurn,
   executeAttack,
   getActiveSynergies,
@@ -4614,4 +4654,1089 @@ test('devResetLocalDailyShop handles rerolls, purchase, showcase, and all modes 
     assert.notEqual(offer.cardId, CREATOR_CARD_ID);
     assert.notEqual(offer.cardId, AMIZADE_CARD_ID);
   }
+});
+
+test('Weekly Mutator: deterministic weekly rotation, Monday BRT rollover, unfair pair guard, and countdown', () => {
+  // Same ISO week in America/Sao_Paulo (Monday 00:05 BRT vs Sunday 23:55 BRT)
+  const monStart = new Date('2026-12-28T03:05:00.000Z'); // 2026-12-28 00:05 BRT (Mon)
+  const wedNoon = new Date('2026-12-30T15:00:00.000Z'); // 2026-12-30 12:00 BRT (Wed)
+  const sunEnd = new Date('2027-01-04T02:55:00.000Z'); // 2027-01-03 23:55 BRT (Sun)
+  const nextMon = new Date('2027-01-04T03:00:00.000Z'); // 2027-01-04 00:00 BRT (Mon)
+
+  const cMon = getWeeklyMutatorChallenge(monStart);
+  const cWed = getWeeklyMutatorChallenge(wedNoon);
+  const cSun = getWeeklyMutatorChallenge(sunEnd);
+  const cNext = getWeeklyMutatorChallenge(nextMon);
+
+  assert.equal(cMon.weekKey, cWed.weekKey);
+  assert.equal(cMon.weekKey, cSun.weekKey);
+  assert.equal(cMon.seed, cWed.seed);
+  assert.equal(cMon.mutator.id, cWed.mutator.id);
+  assert.equal(cMon.mutator.id, cSun.mutator.id);
+  assert.equal(cMon.basePreset.id, cWed.basePreset.id);
+  assert.equal(cMon.stageId, `weekly_mutator_${cMon.weekKey}`);
+  assert.equal(isWeeklyMutatorStageId(cMon.stageId), true);
+  assert.equal(cMon.battlePreset.mode, 'pve');
+  assert.equal(cMon.battlePreset.rewardCoins, 0);
+  assert.equal(cMon.battlePreset.rewardXp, 0);
+
+  // Monday 00:00 BRT rolls over to a new week
+  assert.notEqual(cNext.weekKey, cSun.weekKey);
+  assert.equal(cNext.weekStartDateKey, '2027-01-04');
+
+  // Countdown remaining from Sunday 23:55 BRT is 5 minutes
+  const sunInfo = getWeeklyMutatorWeekInfo(sunEnd);
+  assert.equal(formatWeeklyMutatorCountdown(sunInfo.msUntilNextRotation), '5m');
+  assert.equal(formatWeeklyMutatorCountdown(2 * 24 * 3600_000 + 3 * 3600_000), '2d 03h');
+  assert.equal(formatWeeklyMutatorCountdown(5 * 3600_000 + 12 * 60_000), '5h 12m');
+  assert.equal(formatWeeklyMutatorCountdown(30_000), 'menos de 1m');
+
+  // Guard prevents creator_challenge paired with vida_curta or turbinado across 120 weeks
+  const seenMutators = new Set<string>();
+  const baseMs = Date.UTC(2026, 0, 5, 15, 0, 0);
+  for (let w = 0; w < 120; w += 1) {
+    const d = new Date(baseMs + w * 7 * 24 * 3600_000);
+    const ch = getWeeklyMutatorChallenge(d);
+    seenMutators.add(ch.mutator.id);
+    assert.equal(isWeeklyMutatorPairAllowed(ch.basePreset.id, ch.mutator.id), true);
+    if (ch.basePreset.id === 'creator_challenge') {
+      assert.notEqual(ch.mutator.id, 'vida_curta');
+      assert.notEqual(ch.mutator.id, 'turbinado');
+    }
+  }
+  assert.equal(seenMutators.size, WEEKLY_MUTATORS.length);
+
+  // Local weekly record persistence keeps min bestRounds, earliest clearedAt, and isolates users
+  const prevStorage = (globalThis as { localStorage?: Storage }).localStorage;
+  const store = new Map<string, string>();
+  const fakeStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    clear: () => {
+      store.clear();
+    },
+    key: (i: number) => Array.from(store.keys())[i] ?? null,
+    get length() {
+      return store.size;
+    },
+  } as Storage;
+  (globalThis as { localStorage?: Storage }).localStorage = fakeStorage;
+
+  try {
+    const r1 = saveLocalWeeklyMutatorRecord('user-a', {
+      weekKey: cMon.weekKey,
+      bestRounds: 8,
+      clearedAt: '2026-12-28T10:00:00.000Z',
+      mutatorId: cMon.mutator.id,
+      basePresetId: cMon.basePreset.id,
+    });
+    assert.equal(r1.bestRounds, 8);
+    assert.equal(loadLocalWeeklyMutatorRecord('user-b', cMon.weekKey), null);
+
+    const r2 = saveLocalWeeklyMutatorRecord('user-a', {
+      weekKey: cMon.weekKey,
+      bestRounds: 5,
+      clearedAt: '2026-12-29T10:00:00.000Z',
+      mutatorId: cMon.mutator.id,
+      basePresetId: cMon.basePreset.id,
+    });
+    assert.equal(r2.bestRounds, 5);
+    assert.equal(r2.clearedAt, '2026-12-28T10:00:00.000Z');
+
+    const r3 = saveLocalWeeklyMutatorRecord('user-a', {
+      weekKey: cMon.weekKey,
+      bestRounds: 9,
+      clearedAt: '2026-12-30T10:00:00.000Z',
+      mutatorId: cMon.mutator.id,
+      basePresetId: cMon.basePreset.id,
+    });
+    assert.equal(r3.bestRounds, 5);
+  } finally {
+    (globalThis as { localStorage?: Storage }).localStorage = prevStorage;
+  }
+});
+
+test('Weekly Mutator engine rules: turbinado, vida_curta, guerra_fisica, and sem_provocar', () => {
+  const fisicoCard = INITIAL_CARDS.find((c) => c.id === 'enrico')!;
+  const suporteCard = INITIAL_CARDS.find((c) => c.id === 'maga_t1')!;
+  const tanqueCard = INITIAL_CARDS.find((c) => c.id === 'thomas_t1')!;
+
+  const deck = [
+    { card: fisicoCard, stage: 1 as const },
+    { card: suporteCard, stage: 1 as const },
+    { card: tanqueCard, stage: 1 as const },
+    { card: fisicoCard, stage: 1 as const },
+  ];
+
+  // 1. turbinado: both sides get +1 extra Power Crystal on Turn 1
+  const turbMatch = createArenaMatch({
+    playerCards: deck,
+    enemyCards: deck,
+    playerGoesFirst: true,
+    mutator: 'turbinado',
+    rng: createSeededRng(7),
+  });
+  assert.equal(turbMatch.mutator, 'turbinado');
+  assert.equal(turbMatch.player.mana, 2);
+  assert.equal(turbMatch.player.maxMana, 2);
+  assert.equal(turbMatch.enemy.mana, 1);
+  assert.equal(turbMatch.enemy.maxMana, 1);
+
+  const turbEnemyTurn = endTurn(turbMatch);
+  assert.equal(turbEnemyTurn.activeSide, 'enemy');
+  assert.equal(turbEnemyTurn.enemy.mana, 2);
+  assert.equal(turbEnemyTurn.enemy.maxMana, 2);
+
+  // 2. vida_curta: both Heroes start at 14 HP and cap heals at 14 HP
+  const shortHpMatch = createArenaMatch({
+    playerCards: deck,
+    enemyCards: deck,
+    playerGoesFirst: true,
+    mutator: 'vida_curta',
+    rng: createSeededRng(7),
+  });
+  assert.equal(shortHpMatch.player.heroHp, 14);
+  assert.equal(shortHpMatch.player.maxHeroHp, 14);
+  assert.equal(shortHpMatch.enemy.heroHp, 14);
+  assert.equal(shortHpMatch.enemy.maxHeroHp, 14);
+  const shortHpAfterEnd = endTurn(shortHpMatch);
+  assert.equal(shortHpAfterEnd.player.heroHp, 14);
+
+  // 3. guerra_fisica: fisico cards gain +1/+1 on entry for both sides; non-fisico unchanged
+  const fisBaseAtk = toCompactAttack(getScaledStats(fisicoCard, 1).atk);
+  const fisBaseHp = toCompactHealth(getScaledStats(fisicoCard, 1).hp);
+  const supBaseAtk = toCompactAttack(getScaledStats(suporteCard, 1).atk);
+  const supBaseHp = toCompactHealth(getScaledStats(suporteCard, 1).hp);
+
+  const gfMatch = createArenaMatch({
+    playerCards: deck,
+    enemyCards: deck,
+    playerGoesFirst: true,
+    mutator: 'guerra_fisica',
+    rng: createSeededRng(11),
+  });
+  const gfReady = {
+    ...gfMatch,
+    player: {
+      ...gfMatch.player,
+      mana: 10,
+      maxMana: 10,
+      hand: [
+        {
+          uid: 'p_fis',
+          isCoin: false,
+          cardKind: 'miniao' as const,
+          cost: fisicoCard.cost,
+          card: fisicoCard,
+          stage: 1 as const,
+          name: fisicoCard.name,
+          attack: fisBaseAtk,
+          hp: fisBaseHp,
+          taunt: false,
+          shield: false,
+          charge: false,
+          primaryType: fisicoCard.primaryType,
+          passiveName: fisicoCard.passiveName,
+          passiveDesc: fisicoCard.passiveDesc,
+        },
+        {
+          uid: 'p_sup',
+          isCoin: false,
+          cardKind: 'miniao' as const,
+          cost: suporteCard.cost,
+          card: suporteCard,
+          stage: 1 as const,
+          name: suporteCard.name,
+          attack: supBaseAtk,
+          hp: supBaseHp,
+          taunt: false,
+          shield: false,
+          charge: false,
+          primaryType: suporteCard.primaryType,
+          passiveName: suporteCard.passiveName,
+          passiveDesc: suporteCard.passiveDesc,
+        },
+      ],
+    },
+    enemy: {
+      ...gfMatch.enemy,
+      mana: 10,
+      maxMana: 10,
+      hand: [
+        {
+          uid: 'e_fis',
+          isCoin: false,
+          cardKind: 'miniao' as const,
+          cost: fisicoCard.cost,
+          card: fisicoCard,
+          stage: 1 as const,
+          name: fisicoCard.name,
+          attack: fisBaseAtk,
+          hp: fisBaseHp,
+          taunt: false,
+          shield: false,
+          charge: false,
+          primaryType: fisicoCard.primaryType,
+          passiveName: fisicoCard.passiveName,
+          passiveDesc: fisicoCard.passiveDesc,
+        },
+      ],
+    },
+  };
+
+  let gfState = playHandCard(gfReady, 'p_fis', createSeededRng(1));
+  gfState = playHandCard(gfState, 'p_sup', createSeededRng(1));
+  const pFis = gfState.player.board.find((m) => m.uid === 'p_fis')!;
+  const pSup = gfState.player.board.find((m) => m.uid === 'p_sup')!;
+  assert.equal(pFis.attack, fisBaseAtk + 1);
+  assert.equal(pFis.hp, fisBaseHp + 1);
+  assert.equal(pFis.maxHp, fisBaseHp + 1);
+  assert.equal(pSup.attack, supBaseAtk);
+  assert.equal(pSup.hp, supBaseHp);
+
+  gfState = endTurn(gfState);
+  gfState = playHandCard(gfState, 'e_fis', createSeededRng(1));
+  const eFis = gfState.enemy.board.find((m) => m.uid === 'e_fis')!;
+  assert.equal(eFis.attack, fisBaseAtk + 1);
+  assert.equal(eFis.hp, fisBaseHp + 1);
+
+  // 4. sem_provocar: disables Taunt on entry and allows free attacks on Hero or any minion
+  const ntBase = createArenaMatch({
+    playerCards: deck,
+    enemyCards: deck,
+    playerGoesFirst: true,
+    mutator: 'sem_provocar',
+    rng: createSeededRng(5),
+  });
+  const ntStateReady = {
+    ...ntBase,
+    player: {
+      ...ntBase.player,
+      mana: 10,
+      maxMana: 10,
+      hand: [
+        {
+          uid: 'p_tank',
+          isCoin: false,
+          cardKind: 'miniao' as const,
+          cost: tanqueCard.cost,
+          card: tanqueCard,
+          stage: 1 as const,
+          name: tanqueCard.name,
+          attack: 2,
+          hp: 4,
+          taunt: true,
+          shield: false,
+          charge: false,
+          primaryType: tanqueCard.primaryType,
+          passiveName: tanqueCard.passiveName,
+          passiveDesc: tanqueCard.passiveDesc,
+        },
+      ],
+      board: [
+        {
+          uid: 'p_attacker',
+          card: fisicoCard,
+          stage: 1 as const,
+          name: fisicoCard.name,
+          cost: 3,
+          attack: 3,
+          hp: 3,
+          maxHp: 3,
+          shield: false,
+          taunt: false,
+          charge: false,
+          sleeping: false,
+          hasAttackedThisTurn: false,
+          primaryType: fisicoCard.primaryType,
+          passiveName: fisicoCard.passiveName,
+          passiveDesc: fisicoCard.passiveDesc,
+          adminGuardUsed: false,
+          autoHuntStacks: 0,
+        },
+      ],
+    },
+    enemy: {
+      ...ntBase.enemy,
+      board: [
+        {
+          uid: 'e_tank',
+          card: tanqueCard,
+          stage: 1 as const,
+          name: tanqueCard.name,
+          cost: 2,
+          attack: 2,
+          hp: 4,
+          maxHp: 4,
+          shield: false,
+          taunt: true,
+          charge: false,
+          sleeping: false,
+          hasAttackedThisTurn: false,
+          primaryType: tanqueCard.primaryType,
+          passiveName: tanqueCard.passiveName,
+          passiveDesc: tanqueCard.passiveDesc,
+          adminGuardUsed: false,
+          autoHuntStacks: 0,
+        },
+        {
+          uid: 'e_backline',
+          card: suporteCard,
+          stage: 1 as const,
+          name: suporteCard.name,
+          cost: 2,
+          attack: 2,
+          hp: 3,
+          maxHp: 3,
+          shield: false,
+          taunt: false,
+          charge: false,
+          sleeping: false,
+          hasAttackedThisTurn: false,
+          primaryType: suporteCard.primaryType,
+          passiveName: suporteCard.passiveName,
+          passiveDesc: suporteCard.passiveDesc,
+          adminGuardUsed: false,
+          autoHuntStacks: 0,
+        },
+      ],
+    },
+  };
+
+  const ntAfterPlay = playHandCard(ntStateReady, 'p_tank', createSeededRng(1));
+  assert.equal(ntAfterPlay.player.board.find((m) => m.uid === 'p_tank')!.taunt, false);
+
+  const targets = getValidAttackTargets(ntAfterPlay, 'p_attacker');
+  assert.equal(targets.canHitHero, true);
+  assert.deepEqual(targets.minionUids.sort(), ['e_backline', 'e_tank']);
+
+  const afterDirectHeroHit = executeAttack(ntAfterPlay, 'p_attacker', { type: 'hero' });
+  assert.equal(afterDirectHeroHit.enemy.heroHp, 17);
+});
+
+test('Zero regression when mutator is undefined: default HP/Mana, Taunt, base stats, and no fatigue', () => {
+  assert.deepEqual(getWeeklyMutatorRules(undefined), {
+    startingHeroHp: 20,
+    extraStartingMana: 0,
+    fisicoEntryStatBonus: 0,
+    disableTauntAndAllowFreeAttack: false,
+  });
+
+  const fisicoCard = INITIAL_CARDS.find((c) => c.id === 'enrico')!;
+  const tanqueCard = INITIAL_CARDS.find((c) => c.id === 'thomas_t1')!;
+  const deck = [
+    { card: fisicoCard, stage: 1 as const },
+    { card: tanqueCard, stage: 1 as const },
+    { card: fisicoCard, stage: 1 as const },
+  ];
+
+  const baseMatch = createArenaMatch({
+    playerCards: deck,
+    enemyCards: deck,
+    playerGoesFirst: true,
+    rng: createSeededRng(99),
+  });
+  assert.equal(baseMatch.mutator, undefined);
+  assert.equal(baseMatch.player.heroHp, 20);
+  assert.equal(baseMatch.enemy.heroHp, 20);
+  assert.equal(baseMatch.player.mana, 1);
+  assert.equal(baseMatch.enemy.mana, 0);
+
+  const fisBaseAtk = toCompactAttack(getScaledStats(fisicoCard, 1).atk);
+  const fisBaseHp = toCompactHealth(getScaledStats(fisicoCard, 1).hp);
+
+  const staged = {
+    ...baseMatch,
+    player: {
+      ...baseMatch.player,
+      mana: 10,
+      maxMana: 10,
+      deck: [],
+      hand: [
+        {
+          uid: 'p_fis',
+          isCoin: false,
+          cardKind: 'miniao' as const,
+          cost: fisicoCard.cost,
+          card: fisicoCard,
+          stage: 1 as const,
+          name: fisicoCard.name,
+          attack: fisBaseAtk,
+          hp: fisBaseHp,
+          taunt: false,
+          shield: false,
+          charge: false,
+          primaryType: fisicoCard.primaryType,
+          passiveName: fisicoCard.passiveName,
+          passiveDesc: fisicoCard.passiveDesc,
+        },
+      ],
+      board: [
+        {
+          uid: 'p_atk',
+          card: fisicoCard,
+          stage: 1 as const,
+          name: fisicoCard.name,
+          cost: 3,
+          attack: 3,
+          hp: 3,
+          maxHp: 3,
+          shield: false,
+          taunt: false,
+          charge: false,
+          sleeping: false,
+          hasAttackedThisTurn: false,
+          primaryType: fisicoCard.primaryType,
+          passiveName: fisicoCard.passiveName,
+          passiveDesc: fisicoCard.passiveDesc,
+          adminGuardUsed: false,
+          autoHuntStacks: 0,
+        },
+      ],
+    },
+    enemy: {
+      ...baseMatch.enemy,
+      deck: [],
+      board: [
+        {
+          uid: 'e_tank',
+          card: tanqueCard,
+          stage: 1 as const,
+          name: tanqueCard.name,
+          cost: 2,
+          attack: 2,
+          hp: 4,
+          maxHp: 4,
+          shield: false,
+          taunt: true,
+          charge: false,
+          sleeping: false,
+          hasAttackedThisTurn: false,
+          primaryType: tanqueCard.primaryType,
+          passiveName: tanqueCard.passiveName,
+          passiveDesc: tanqueCard.passiveDesc,
+          adminGuardUsed: false,
+          autoHuntStacks: 0,
+        },
+      ],
+    },
+  };
+
+  const afterPlay = playHandCard(staged, 'p_fis', createSeededRng(1));
+  const playedFis = afterPlay.player.board.find((m) => m.uid === 'p_fis')!;
+  assert.equal(playedFis.attack, fisBaseAtk);
+  assert.equal(playedFis.hp, fisBaseHp);
+
+  const targets = getValidAttackTargets(afterPlay, 'p_atk');
+  assert.equal(targets.canHitHero, false);
+  assert.deepEqual(targets.minionUids, ['e_tank']);
+
+  // Empty deck draw triggers zero fatigue damage
+  const afterEndTurn = endTurn(afterPlay);
+  assert.equal(afterEndTurn.enemy.heroHp, 20);
+  assert.equal(afterEndTurn.player.heroHp, 20);
+});
+
+test('Weekly Mutator economy: 0 extra coins, preserves clearedPveIds, and counts for Daily/Weekly missions', () => {
+  const challenge = getWeeklyMutatorChallenge(new Date('2026-12-29T15:00:00.000Z'));
+  const profile = makeTestProfile({ clearedPveIds: ['pve_lobby_lol'] });
+
+  const winRes = resolvePveBattleRewards(profile, {
+    mode: challenge.battlePreset.mode,
+    opponentId: challenge.stageId,
+    won: true,
+    rewardCoins: 300,
+    rewardXp: 250,
+  });
+  assert.equal(winRes.gainedCoins, 0);
+  assert.equal(winRes.gainedXp, 0);
+  assert.equal(winRes.isFirstClear, false);
+  assert.equal(winRes.isTrainingReplay, false);
+  assert.deepEqual(winRes.nextClearedPveIds, ['pve_lobby_lol']);
+
+  const lossRes = resolvePveBattleRewards(profile, {
+    mode: challenge.battlePreset.mode,
+    opponentId: challenge.stageId,
+    won: false,
+    rewardCoins: 300,
+    rewardXp: 250,
+  });
+  assert.equal(lossRes.gainedCoins, 0);
+  assert.equal(lossRes.gainedXp, 0);
+  assert.deepEqual(lossRes.nextClearedPveIds, ['pve_lobby_lol']);
+
+  // Remote hydration strips weekly_mutator_* IDs from clearedPveIds
+  const hydrated = buildHydratedStateFromRemote({
+    userId: 'u1',
+    displayNameFallback: 'Jogador',
+    profileRow: {
+      id: 'u1',
+      display_name: 'Jogador',
+      level: 1,
+      xp: 0,
+      coins: 100,
+      wins_pve: 2,
+      wins_pvp: 0,
+      creator_challenge_cleared: false,
+      is_admin: false,
+      cleared_pve_ids: ['pve_lobby_lol', challenge.stageId],
+    },
+    userCardsRows: [],
+    deckRows: [],
+    remoteCards: [],
+    wonBattleOpponentIds: ['pve_farmadores', challenge.stageId],
+  });
+  assert.deepEqual(hydrated.profile.clearedPveIds.sort(), ['pve_farmadores', 'pve_lobby_lol']);
+
+  // Missions progress normally for Weekly Mutator (mode = 'pve')
+  const day = new Date(2026, 11, 29, 12, 0);
+  let ledger = createEmptyLocalLedger(day);
+  ledger = recordLocalBattleForMissions(
+    ledger,
+    { mode: challenge.battlePreset.mode, won: false },
+    day
+  );
+  assert.equal(ledger.dailyPvePlayed, 1);
+  assert.equal(ledger.weeklyWins, 0);
+
+  ledger = recordLocalBattleForMissions(
+    ledger,
+    { mode: challenge.battlePreset.mode, won: true },
+    day
+  );
+  assert.equal(ledger.dailyPvePlayed, 1);
+  assert.equal(ledger.weeklyWins, 1);
+});
+
+test('Tower Mode cumulative buffs apply accurately in arenaEngine without mutating base cards', () => {
+  const tanqueCard = INITIAL_CARDS.find((c) => c.id === 'thomas_t1')!;
+  const fisicoCard = INITIAL_CARDS.find((c) => c.id === 'enrico')!;
+  const suporteCard = INITIAL_CARDS.find((c) => c.id === 'maga_t1')!;
+  const magiaCard = INITIAL_CARDS.find((c) => c.id === 'renan_sousa_t1')!;
+  const amizadeCard = INITIAL_CARDS.find((c) => c.id === AMIZADE_CARD_ID)!;
+
+  const baseTanqueAtk = toCompactAttack(getScaledStats(tanqueCard, 1).atk);
+  const baseTanqueHp = toCompactHealth(getScaledStats(tanqueCard, 1).hp);
+  const baseFisicoAtk = toCompactAttack(getScaledStats(fisicoCard, 1).atk);
+  const baseFisicoHp = toCompactHealth(getScaledStats(fisicoCard, 1).hp);
+  const baseSuporteAtk = toCompactAttack(getScaledStats(suporteCard, 1).atk);
+  const baseSuporteHp = toCompactHealth(getScaledStats(suporteCard, 1).hp);
+  const baseMagiaAtk = toCompactAttack(getScaledStats(magiaCard, 1).atk);
+  const baseMagiaHp = toCompactHealth(getScaledStats(magiaCard, 1).hp);
+
+  const buffs = [
+    getTowerBuffById('type_fisico_atk')!,
+    getTowerBuffById('type_tanque_hp')!,
+    getTowerBuffById('type_suporte_hp')!,
+    getTowerBuffById('type_magia_atk')!,
+    getTowerBuffById('global_hp_1')!,
+    getTowerBuffById('global_atk_1_rare')!,
+    getTowerBuffById('rhythm_mana')!,
+    getTowerBuffById('rhythm_mana')!,
+    getTowerBuffById('robustness_2')!,
+  ];
+
+  const summary = aggregateTowerBuffs(buffs);
+  assert.equal(summary.heroMaxHpBonus, 2);
+  assert.equal(summary.extraStartingMana, 2);
+  assert.equal(summary.globalAtkBonus, 1);
+  assert.equal(summary.globalHpBonus, 1);
+  assert.equal(summary.typeAtkBonus.fisico, 1);
+  assert.equal(summary.typeHpBonus.tanque, 1);
+  assert.equal(summary.typeHpBonus.suporte, 1);
+  assert.equal(summary.typeAtkBonus.magia, 1);
+
+  const playerDeck = [
+    { card: tanqueCard, stage: 1 as const },
+    { card: fisicoCard, stage: 1 as const },
+    { card: suporteCard, stage: 1 as const },
+    { card: magiaCard, stage: 1 as const },
+    { card: tanqueCard, stage: 1 as const },
+    { card: fisicoCard, stage: 1 as const },
+    { card: suporteCard, stage: 1 as const },
+    { card: magiaCard, stage: 1 as const },
+  ];
+  const enemyDeck = [
+    { card: tanqueCard, stage: 1 as const },
+    { card: fisicoCard, stage: 1 as const },
+    { card: suporteCard, stage: 1 as const },
+    { card: magiaCard, stage: 1 as const },
+  ];
+
+  const matchFirst = createArenaMatch({
+    playerCards: playerDeck,
+    playerAccessory: { card: amizadeCard, stage: 1 },
+    enemyCards: enemyDeck,
+    playerGoesFirst: true,
+    towerBuffs: buffs,
+    towerEnemyScaling: { bonusHeroHp: 4, bonusMinionAtk: 1, bonusMinionHp: 2 },
+    playerHeroHp: 17,
+    rng: createSeededRng(101),
+  });
+
+  // Hero HP / maxHeroHp / starting Mana
+  assert.equal(matchFirst.player.maxHeroHp, 22);
+  assert.equal(matchFirst.player.heroHp, 17);
+  assert.equal(matchFirst.player.mana, 3);
+  assert.equal(matchFirst.player.maxMana, 3);
+
+  // Enemy scaling does not grant extra starting mana
+  assert.equal(matchFirst.enemy.maxHeroHp, 24);
+  assert.equal(matchFirst.enemy.heroHp, 24);
+  assert.equal(matchFirst.enemy.mana, 0);
+  assert.equal(matchFirst.enemy.maxMana, 0);
+
+  // Check player cards across hand + deck
+  const allPlayerCards = [...matchFirst.player.hand, ...matchFirst.player.deck];
+  const pTanque = allPlayerCards.find((c) => c.card?.id === 'thomas_t1')!;
+  const pFisico = allPlayerCards.find((c) => c.card?.id === 'enrico')!;
+  const pSuporte = allPlayerCards.find((c) => c.card?.id === 'maga_t1')!;
+  const pMagia = allPlayerCards.find((c) => c.card?.id === 'renan_sousa_t1')!;
+  const pAccessory = allPlayerCards.find((c) => c.card?.id === AMIZADE_CARD_ID)!;
+
+  assert.equal(pTanque.attack, baseTanqueAtk + 1);
+  assert.equal(pTanque.hp, baseTanqueHp + 2);
+  assert.equal(pFisico.attack, baseFisicoAtk + 2);
+  assert.equal(pFisico.hp, baseFisicoHp + 1);
+  assert.equal(pSuporte.attack, baseSuporteAtk + 1);
+  assert.equal(pSuporte.hp, baseSuporteHp + 2);
+  assert.equal(pMagia.attack, baseMagiaAtk + 2);
+  assert.equal(pMagia.hp, baseMagiaHp + 1);
+  assert.equal(pAccessory.attack, 0, 'Accessories never receive minion stat buffs');
+  assert.equal(pAccessory.hp, 0, 'Accessories never receive minion stat buffs');
+
+  // Check enemy minion scaling
+  const allEnemyCards = [...matchFirst.enemy.hand, ...matchFirst.enemy.deck].filter(
+    (c) => !c.isCoin
+  );
+  const eTanque = allEnemyCards.find((c) => c.card?.id === 'thomas_t1')!;
+  assert.equal(eTanque.attack, baseTanqueAtk + 1);
+  assert.equal(eTanque.hp, baseTanqueHp + 2);
+
+  // Going second also grants +2 starting mana on Turn 1 (+1 natural draw tick on player turn)
+  const matchSecond = createArenaMatch({
+    playerCards: playerDeck,
+    enemyCards: enemyDeck,
+    playerGoesFirst: false,
+    towerBuffs: [getTowerBuffById('rhythm_mana')!],
+    rng: createSeededRng(77),
+  });
+  assert.equal(matchSecond.player.mana, 1);
+  assert.equal(matchSecond.player.maxMana, 1);
+  assert.equal(matchSecond.enemy.mana, 1);
+  assert.equal(matchSecond.enemy.maxMana, 1);
+
+  // Base catalog cards remain untouched
+  assert.equal(INITIAL_CARDS.find((c) => c.id === 'enrico')!.baseAtk, fisicoCard.baseAtk);
+  assert.equal(INITIAL_CARDS.find((c) => c.id === 'thomas_t1')!.baseHp, tanqueCard.baseHp);
+});
+
+test('Tower Mode renews all 8 deck cards between floors while keeping HP and stacked buffs', () => {
+  const deckDefs = [
+    INITIAL_CARDS.find((c) => c.id === 'renan_sousa_t1')!,
+    INITIAL_CARDS.find((c) => c.id === 'jonathan_t1')!,
+    INITIAL_CARDS.find((c) => c.id === 'davisao_t1')!,
+    INITIAL_CARDS.find((c) => c.id === 'matheus_jean_t1')!,
+    INITIAL_CARDS.find((c) => c.id === 'maga_t1')!,
+    INITIAL_CARDS.find((c) => c.id === 'thomas_t1')!,
+    INITIAL_CARDS.find((c) => c.id === 'juka_t1')!,
+    INITIAL_CARDS.find((c) => c.id === 'enrico')!,
+  ];
+  const playerEntries = deckDefs.map((card) => ({ card, stage: 1 as const }));
+
+  const run1 = createTowerRun({
+    deckId: 'tower_deck',
+    deckCardIds: deckDefs.map((c) => c.id),
+    deckAccessoryCardId: null,
+    runSeed: 4242,
+  });
+  assert.equal(run1.currentFloor, 1);
+  assert.equal(run1.heroHp, 20);
+  assert.equal(run1.maxHeroHp, 20);
+
+  // Floor 1 battle: play cards and take Hero damage
+  const floor1Built = createTowerFloorMatch({
+    run: run1,
+    playerCards: playerEntries,
+    catalog: INITIAL_CARDS,
+    playerGoesFirst: true,
+    rng: createSeededRng(10),
+  });
+  assert.equal(
+    floor1Built.match.player.hand.length + floor1Built.match.player.deck.length,
+    8
+  );
+
+  // Simulate playing 1 card and taking damage so HP drops to 12
+  const playableHand = floor1Built.match.player.hand.find((c) => c.cost <= 1);
+  const afterPlay = playableHand
+    ? playHandCard(floor1Built.match, playableHand.uid, createSeededRng(11))
+    : floor1Built.match;
+  const survivingHp = 12;
+  assert.ok(afterPlay.player.heroHp > survivingHp);
+
+  // Complete Floor 1 -> get 3 distinct buff choices
+  const afterFloor1Win = completeTowerFloorVictory(run1, survivingHp, {
+    lastPresetId: floor1Built.encounter.basePreset.id,
+    rng: createSeededRng(12),
+  });
+  assert.equal(afterFloor1Win.phase, 'choose_buff');
+  assert.equal(afterFloor1Win.floorsCleared, 1);
+  assert.equal(afterFloor1Win.heroHp, 12);
+  assert.equal(afterFloor1Win.pendingBuffChoices.length, 3);
+  assert.equal(
+    new Set(afterFloor1Win.pendingBuffChoices.map((b) => b.id)).size,
+    3,
+    'Buff draft must offer 3 distinct choices'
+  );
+
+  // Heal buff caps at maxHeroHp
+  const healBuff = getTowerBuffById('heal_5')!;
+  const runAfterHeal = advanceTowerRunWithBuff(afterFloor1Win, healBuff);
+  assert.equal(runAfterHeal.heroHp, 17);
+  assert.equal(runAfterHeal.maxHeroHp, 20);
+
+  const almostFullWin = completeTowerFloorVictory(runAfterHeal, 19);
+  const cappedHeal = advanceTowerRunWithBuff(almostFullWin, healBuff);
+  assert.equal(cappedHeal.heroHp, 20, 'Heal buff cannot exceed maxHeroHp');
+
+  // Choose Robustness (+2 max HP & +2 heal) then Global HP (+1 HP on all cards)
+  const run2 = advanceTowerRunWithBuff(afterFloor1Win, getTowerBuffById('robustness_2')!);
+  assert.equal(run2.currentFloor, 2);
+  assert.equal(run2.maxHeroHp, 22);
+  assert.equal(run2.heroHp, 14);
+  assert.equal(run2.phase, 'in_battle');
+
+  const floor2Built = createTowerFloorMatch({
+    run: run2,
+    playerCards: playerEntries,
+    catalog: INITIAL_CARDS,
+    playerGoesFirst: true,
+    rng: createSeededRng(20),
+  });
+  assert.equal(floor2Built.match.player.board.length, 0, 'Board resets between floors');
+  assert.equal(
+    floor2Built.match.player.hand.length + floor2Built.match.player.deck.length,
+    8,
+    'All 8 deck cards are fully renewed for Floor 2'
+  );
+  assert.equal(floor2Built.match.player.heroHp, 14);
+  assert.equal(floor2Built.match.player.maxHeroHp, 22);
+  assert.equal(floor2Built.match.towerBuffs?.length, 1);
+
+  // Verify progressive scaling increases with floor
+  assert.deepEqual(getTowerEnemyScaling(1), { bonusHeroHp: 0, bonusMinionAtk: 0, bonusMinionHp: 0 });
+  assert.ok(getTowerEnemyScaling(3).bonusHeroHp > 0);
+  assert.ok(getTowerEnemyScaling(4).bonusMinionHp > 0);
+  assert.ok(getTowerEnemyScaling(5).bonusMinionAtk > 0);
+
+  // Full HP omits heal buff from draft options
+  const fullHpChoices = rollTowerBuffChoices({
+    runSeed: 55,
+    floorCleared: 1,
+    heroHp: 20,
+    maxHeroHp: 20,
+    activeBuffs: [],
+    rng: createSeededRng(55),
+  });
+  assert.equal(fullHpChoices.length, 3);
+  assert.equal(fullHpChoices.some((b) => b.kind === 'heal'), false);
+});
+
+test('Zero regression when towerBuffs is absent in createArenaMatch', () => {
+  const fisicoCard = INITIAL_CARDS.find((c) => c.id === 'enrico')!;
+  const tanqueCard = INITIAL_CARDS.find((c) => c.id === 'thomas_t1')!;
+  const deck = [
+    { card: fisicoCard, stage: 1 as const },
+    { card: tanqueCard, stage: 1 as const },
+    { card: fisicoCard, stage: 1 as const },
+  ];
+
+  const m = createArenaMatch({
+    playerCards: deck,
+    enemyCards: deck,
+    playerGoesFirst: true,
+    rng: createSeededRng(123),
+  });
+  assert.equal(m.towerBuffs, undefined);
+  assert.equal(m.player.heroHp, 20);
+  assert.equal(m.player.maxHeroHp, 20);
+  assert.equal(m.enemy.heroHp, 20);
+  assert.equal(m.enemy.maxHeroHp, 20);
+  assert.equal(m.player.mana, 1);
+  assert.equal(m.enemy.mana, 0);
+
+  const allCards = [...m.player.hand, ...m.player.deck];
+  const fis = allCards.find((c) => c.card?.id === 'enrico')!;
+  assert.equal(fis.attack, toCompactAttack(getScaledStats(fisicoCard, 1).atk));
+  assert.equal(fis.hp, toCompactHealth(getScaledStats(fisicoCard, 1).hp));
+});
+
+test('Tower Mode economy (0 coins), mission progress, hydration, and ranking helpers', () => {
+  const stageId = getTowerFloorStageId(3);
+  assert.equal(stageId, 'tower_floor_3');
+  assert.equal(isTowerStageId(stageId), true);
+  assert.equal(isTowerStageId('pve_lobby_lol'), false);
+
+  const profile = makeTestProfile({ clearedPveIds: ['pve_lobby_lol'] });
+  const winReward = resolvePveBattleRewards(profile, {
+    mode: 'pve',
+    opponentId: stageId,
+    won: true,
+    rewardCoins: 300,
+    rewardXp: 250,
+  });
+  assert.equal(winReward.gainedCoins, 0);
+  assert.equal(winReward.gainedXp, 0);
+  assert.equal(winReward.isFirstClear, false);
+  assert.deepEqual(winReward.nextClearedPveIds, ['pve_lobby_lol']);
+
+  // Missions progress normally on Tower floors
+  const day = new Date(2026, 11, 29, 12, 0);
+  let ledger = createEmptyLocalLedger(day);
+  ledger = recordLocalBattleForMissions(ledger, { mode: 'pve', won: true }, day);
+  assert.equal(ledger.dailyPvePlayed, 1);
+  assert.equal(ledger.weeklyWins, 1);
+
+  // Hydration strips tower_floor_* from clearedPveIds and preserves bestTowerFloor
+  const hydrated = buildHydratedStateFromRemote({
+    userId: 'u1',
+    displayNameFallback: 'Jogador',
+    profileRow: {
+      id: 'u1',
+      display_name: 'Jogador',
+      level: 3,
+      xp: 350,
+      coins: 120,
+      wins_pve: 4,
+      wins_pvp: 1,
+      best_tower_floor: 7,
+      creator_challenge_cleared: false,
+      is_admin: false,
+      cleared_pve_ids: ['pve_lobby_lol', 'tower_floor_1', 'tower_floor_2'],
+    },
+    userCardsRows: [],
+    deckRows: [],
+    remoteCards: [],
+    wonBattleOpponentIds: ['pve_farmadores', 'tower_floor_3'],
+  });
+  assert.equal(hydrated.profile.bestTowerFloor, 7);
+  assert.deepEqual(hydrated.profile.clearedPveIds.sort(), ['pve_farmadores', 'pve_lobby_lol']);
+
+  // Ranking helpers filter out floor 0 and order DESC by floor, then level, then name
+  const ranking = mapTowerRankingRows([
+    { id: 'u_zero', display_name: 'Sem Run', level: 5, best_tower_floor: 0 },
+    { id: 'u_b', display_name: 'Bruno', level: 2, best_tower_floor: 6 },
+    { id: 'u_a', display_name: 'Ana', level: 4, best_tower_floor: 6 },
+    { id: 'u_top', display_name: 'Yago', level: 3, best_tower_floor: 11 },
+  ]);
+  assert.deepEqual(
+    ranking.map((r) => r.id),
+    ['u_top', 'u_a', 'u_b']
+  );
+  assert.deepEqual(findPlayerTowerRank(ranking, 'u_a', 5), { rank: 2, bestFloor: 6 });
+  assert.deepEqual(findPlayerTowerRank(ranking, 'u_unranked', 0), { rank: null, bestFloor: 0 });
+});
+
+test('Draft Mode eligible pool includes all 17 base cards and excludes promo/mythic/accessory/invalid cards', () => {
+  const invalidCard = {
+    ...INITIAL_CARDS[0],
+    id: 'invalid_zero_hp',
+    baseHp: 0,
+  };
+  const pool = getDraftEligiblePool([...INITIAL_CARDS, invalidCard]);
+  assert.equal(pool.length, 17);
+  assert.equal(pool.some((c) => c.id === AMIZADE_CARD_ID), false);
+  assert.equal(pool.some((c) => c.id === CREATOR_CARD_ID), false);
+  assert.equal(pool.some((c) => c.id === 'invalid_zero_hp'), false);
+  assert.equal(pool.every((c) => c.cardKind !== 'acessorio' && !c.isPromo && c.rarity !== 'mitica'), true);
+});
+
+test('Draft Mode generates 3 distinct options per round and enforces cost 1-2 curve lock', () => {
+  for (let seed = 1; seed <= 50; seed += 1) {
+    let session = createDraftSession({ catalog: INITIAL_CARDS, seed });
+    assert.equal(isDraftComplete(session), false);
+
+    for (let round = 0; round < DRAFT_DECK_SIZE; round += 1) {
+      assert.equal(session.roundIndex, round);
+      assert.equal(
+        session.currentOptions.length,
+        DRAFT_OPTIONS_PER_ROUND,
+        `Seed ${seed} round ${round} must offer 3 options`
+      );
+      const uniqueIds = new Set(session.currentOptions.map((c) => c.id));
+      assert.equal(
+        uniqueIds.size,
+        DRAFT_OPTIONS_PER_ROUND,
+        `Seed ${seed} round ${round} must not repeat options`
+      );
+
+      if (isDraftLowCostRound(round)) {
+        assert.equal(
+          session.currentOptions.every((c) => c.cost <= DRAFT_LOW_COST_MAX),
+          true,
+          `Seed ${seed} round ${round} must guarantee cost 1-2 options`
+        );
+      }
+
+      const pickIdx = (seed + round) % session.currentOptions.length;
+      session = pickDraftCard(session, session.currentOptions[pickIdx].id, INITIAL_CARDS);
+    }
+
+    assert.equal(isDraftComplete(session), true);
+    assert.equal(session.currentOptions.length, 0);
+    assert.equal(session.pickedCards.length, DRAFT_DECK_SIZE);
+
+    const lowCostCount = session.pickedCards.filter((c) => c.cost <= DRAFT_LOW_COST_MAX).length;
+    assert.ok(
+      lowCostCount >= 2,
+      `Seed ${seed} final draft deck must have at least 2 low-cost cards, got ${lowCostCount}`
+    );
+  }
+});
+
+test('Draft Mode enforces 8-card final deck and max 2 copies cap across rounds', () => {
+  // Stress test: whenever a previously picked card appears again, always try to pick it
+  for (let seed = 100; seed < 140; seed += 1) {
+    let session = createDraftSession({ catalog: INITIAL_CARDS, seed });
+
+    for (let round = 0; round < DRAFT_DECK_SIZE; round += 1) {
+      const countsBefore = new Map<string, number>();
+      for (const card of session.pickedCards) {
+        countsBefore.set(card.id, (countsBefore.get(card.id) ?? 0) + 1);
+      }
+
+      for (const option of session.currentOptions) {
+        assert.ok(
+          (countsBefore.get(option.id) ?? 0) < DRAFT_MAX_COPIES_PER_CARD,
+          `Card ${option.id} at copy cap must not reappear in draft options`
+        );
+      }
+
+      const preferred =
+        session.currentOptions.find((c) => (countsBefore.get(c.id) ?? 0) === 1) ??
+        session.currentOptions[0];
+      session = pickDraftCard(session, preferred.id, INITIAL_CARDS);
+    }
+
+    assert.equal(session.pickedCards.length, DRAFT_DECK_SIZE);
+    const finalCounts = new Map<string, number>();
+    for (const card of session.pickedCards) {
+      const nextCount = (finalCounts.get(card.id) ?? 0) + 1;
+      finalCounts.set(card.id, nextCount);
+      assert.ok(
+        nextCount <= DRAFT_MAX_COPIES_PER_CARD,
+        `Card ${card.id} exceeded max ${DRAFT_MAX_COPIES_PER_CARD} copies`
+      );
+    }
+  }
+
+  // Direct option generator test with a card already at 2 copies
+  const renan = INITIAL_CARDS.find((c) => c.id === 'renan_sousa_t1')!;
+  const opts = generateDraftRoundOptions({
+    catalog: INITIAL_CARDS,
+    pickedCards: [renan, renan],
+    roundIndex: 0,
+    rng: createSeededRng(77),
+  });
+  assert.equal(opts.length, 3);
+  assert.equal(opts.some((c) => c.id === renan.id), false);
+  assert.equal(opts.every((c) => c.cost <= DRAFT_LOW_COST_MAX), true);
+});
+
+test('Draft Mode bot deck has 8 valid cards with curve lock, copy cap, and works in createArenaMatch', () => {
+  for (let seed = 1; seed <= 50; seed += 1) {
+    const botDeck = generateRandomBotDraftDeck({
+      catalog: INITIAL_CARDS,
+      rng: createSeededRng(seed * 13),
+    });
+    assert.equal(botDeck.length, DRAFT_DECK_SIZE);
+
+    const lowCostCount = botDeck.filter((c) => c.cost <= DRAFT_LOW_COST_MAX).length;
+    assert.ok(lowCostCount >= 2, `Bot deck seed ${seed} must have >= 2 cost 1-2 cards`);
+
+    const counts = new Map<string, number>();
+    for (const card of botDeck) {
+      assert.equal(card.cardKind !== 'acessorio' && !card.isPromo && card.rarity !== 'mitica', true);
+      const next = (counts.get(card.id) ?? 0) + 1;
+      counts.set(card.id, next);
+      assert.ok(next <= DRAFT_MAX_COPIES_PER_CARD);
+    }
+  }
+
+  let session = createDraftSession({ catalog: INITIAL_CARDS, seed: 4242 });
+  for (let r = 0; r < DRAFT_DECK_SIZE; r += 1) {
+    session = pickDraftCard(session, session.currentOptions[0].id, INITIAL_CARDS);
+  }
+  const draftMatch = createArenaMatch({
+    playerCards: toDraftDeckEntries(session.pickedCards),
+    enemyCards: toDraftDeckEntries(session.botDeck),
+    playerGoesFirst: true,
+    rng: createSeededRng(99),
+  });
+  assert.equal(
+    draftMatch.player.hand.length + draftMatch.player.deck.length,
+    DRAFT_DECK_SIZE
+  );
+  assert.equal(
+    draftMatch.enemy.hand.length + draftMatch.enemy.deck.length,
+    DRAFT_DECK_SIZE + 1 // +1 Cristal de Poder for going second
+  );
+});
+
+test('Draft Mode economy (0 coins), mission progress, and clearedPveIds isolation', () => {
+  assert.equal(isDraftStageId(DRAFT_STAGE_ID), true);
+  assert.equal(isDraftStageId('draft_custom'), true);
+  assert.equal(isDraftStageId('pve_lobby_lol'), false);
+
+  const profile = makeTestProfile({ clearedPveIds: ['pve_lobby_lol'] });
+  const winReward = resolvePveBattleRewards(profile, {
+    mode: 'pve',
+    opponentId: DRAFT_STAGE_ID,
+    won: true,
+    rewardCoins: 300,
+    rewardXp: 250,
+  });
+  assert.equal(winReward.gainedCoins, 0);
+  assert.equal(winReward.gainedXp, 0);
+  assert.equal(winReward.isFirstClear, false);
+  assert.deepEqual(winReward.nextClearedPveIds, ['pve_lobby_lol']);
+
+  // Missions progress normally for Draft (mode: 'pve')
+  const day = new Date(2026, 11, 29, 12, 0);
+  let ledger = createEmptyLocalLedger(day);
+  ledger = recordLocalBattleForMissions(ledger, { mode: 'pve', won: false }, day);
+  assert.equal(ledger.dailyPvePlayed, 1);
+  assert.equal(ledger.weeklyWins, 0);
+  ledger = recordLocalBattleForMissions(ledger, { mode: 'pve', won: true }, day);
+  assert.equal(ledger.dailyPvePlayed, 1);
+  assert.equal(ledger.weeklyWins, 1);
+
+  // Hydration strips draft_* from clearedPveIds
+  const hydrated = buildHydratedStateFromRemote({
+    userId: 'u1',
+    displayNameFallback: 'Jogador',
+    profileRow: {
+      id: 'u1',
+      display_name: 'Jogador',
+      level: 2,
+      xp: 120,
+      coins: 50,
+      wins_pve: 3,
+      wins_pvp: 0,
+      creator_challenge_cleared: false,
+      is_admin: false,
+      cleared_pve_ids: ['pve_lobby_lol', DRAFT_STAGE_ID],
+    },
+    userCardsRows: [],
+    deckRows: [],
+    remoteCards: [],
+    wonBattleOpponentIds: ['pve_farmadores', DRAFT_STAGE_ID],
+  });
+  assert.deepEqual(hydrated.profile.clearedPveIds.sort(), ['pve_farmadores', 'pve_lobby_lol']);
 });

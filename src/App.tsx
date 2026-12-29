@@ -25,6 +25,8 @@ import {
   type MissionType,
   type ShopAndMissionsState,
 } from './game/shopMissions';
+import { clearLocalTowerState } from './game/towerMode';
+import { clearLocalWeeklyMutatorRecords } from './game/weeklyMutator';
 import type { BattleMode } from './game/types';
 import {
   capturePendingRoomFromUrl,
@@ -191,6 +193,8 @@ export default function App() {
       hydratedEmailRef.current = null;
       clearLocalState();
       clearLocalShopMissionsLedger();
+      clearLocalTowerState();
+      clearLocalWeeklyMutatorRecords();
       clearActivePvpRoomCode();
       clearPendingPvpInviteCode();
       setPendingPvpRoomCode(null);
@@ -855,6 +859,8 @@ export default function App() {
   const handleResetLocal = () => {
     const fresh = createStarterState();
     clearLocalShopMissionsLedger();
+    clearLocalTowerState();
+    clearLocalWeeklyMutatorRecords();
     saveLocalState(fresh);
     setState(fresh);
     setActiveTab('packs');

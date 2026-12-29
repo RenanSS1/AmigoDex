@@ -19,6 +19,9 @@ import {
   type SavedDeck,
 } from '../game/decks';
 import { getStarterEligibleCards } from '../game/onboarding';
+import { isDraftStageId } from '../game/draftMode';
+import { isTowerStageId } from '../game/towerMode';
+import { isWeeklyMutatorStageId } from '../game/weeklyMutator';
 import type {
   BattleMode,
   CardDefinition,
@@ -280,7 +283,9 @@ export function loadLocalState(): PersistedAppState {
     }
 
     const existingCleared = Array.isArray(parsed.profile.clearedPveIds)
-      ? parsed.profile.clearedPveIds
+      ? parsed.profile.clearedPveIds.filter(
+          (id) => !isWeeklyMutatorStageId(id) && !isTowerStageId(id) && !isDraftStageId(id)
+        )
       : [];
     const normalizedCleared =
       parsed.profile.creatorChallengeCleared && !existingCleared.includes('creator_challenge')
@@ -932,6 +937,7 @@ export interface RemoteProfileRow {
   coins: number;
   wins_pve: number;
   wins_pvp: number;
+  best_tower_floor?: number | null;
   creator_challenge_cleared: boolean;
   is_admin: boolean;
   is_test_account?: boolean | null;
@@ -1026,10 +1032,25 @@ export function buildHydratedStateFromRemote(params: {
   }
 
   const profileCleared = Array.isArray(profileRow?.cleared_pve_ids)
-    ? profileRow.cleared_pve_ids.filter(Boolean)
+    ? profileRow.cleared_pve_ids.filter(
+        (id) =>
+          Boolean(id) &&
+          !isWeeklyMutatorStageId(id) &&
+          !isTowerStageId(id) &&
+          !isDraftStageId(id)
+      )
     : [];
   const remoteCleared = Array.from(
-    new Set([...profileCleared, ...wonBattleOpponentIds.filter(Boolean)])
+    new Set([
+      ...profileCleared,
+      ...wonBattleOpponentIds.filter(
+        (id) =>
+          Boolean(id) &&
+          !isWeeklyMutatorStageId(id) &&
+          !isTowerStageId(id) &&
+          !isDraftStageId(id)
+      ),
+    ])
   );
 
   const customCards: CardDefinition[] = (remoteCards ?? []).map((r) => ({
@@ -1141,6 +1162,11 @@ export function buildHydratedStateFromRemote(params: {
       coins: profileRow?.coins ?? 100,
       winsPve: profileRow?.wins_pve ?? 0,
       winsPvp: profileRow?.wins_pvp ?? 0,
+      bestTowerFloor:
+        typeof profileRow?.best_tower_floor === 'number' &&
+        Number.isFinite(profileRow.best_tower_floor)
+          ? Math.max(0, Math.floor(profileRow.best_tower_floor))
+          : 0,
       creatorChallengeCleared: Boolean(profileRow?.creator_challenge_cleared),
       isAdmin: Boolean(profileRow?.is_admin),
       isTestAccount,
@@ -1559,7 +1585,13 @@ async function syncBattleToSupabase(
     .eq('id', uid);
   assertNoSupabaseError('syncBattle.profiles.update', updateProfileErr);
 
-  if (params.won && params.mode !== 'pvp' && !state.profile.isTestAccount) {
+  if (
+    params.won &&
+    params.mode !== 'pvp' &&
+    !state.profile.isTestAccount &&
+    !isTowerStageId(params.opponentId) &&
+    !isDraftStageId(params.opponentId)
+  ) {
     await recordPveStageClear(params.opponentId, normalizePveRounds(params.turns));
   }
 }
