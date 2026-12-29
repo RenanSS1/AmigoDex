@@ -178,7 +178,7 @@ export const TOWER_BUFF_CATALOG: readonly TowerBuff[] = [
     id: 'rhythm_mana',
     kind: 'rhythm',
     title: 'Ritmo Acelerado',
-    description: 'Começa o próximo andar com +1 Cristal de Poder no Turno 1.',
+    description: 'Começa todos os próximos andares com +1 Cristal de Poder no Turno 1 nesta run.',
     shortLabel: '+1 Poder T1',
     extraStartingMana: 1,
   },
@@ -225,6 +225,63 @@ export function getTowerBuffById(id: string): TowerBuff | undefined {
   return TOWER_BUFF_CATALOG.find((buff) => buff.id === id);
 }
 
+export function resolveCanonicalTowerBuff(buff: TowerBuff): TowerBuff {
+  const canonical = getTowerBuffById(buff.id);
+  if (canonical) {
+    return { ...canonical };
+  }
+  return { ...buff };
+}
+
+export function countActiveTowerBuffs(buffs?: readonly TowerBuff[]): number {
+  if (!buffs || buffs.length === 0) return 0;
+  let count = 0;
+  for (const raw of buffs) {
+    const buff = resolveCanonicalTowerBuff(raw);
+    if (buff.kind !== 'heal') {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+const TOWER_ELEMENT_LABELS: Record<ElementType, string> = {
+  tanque: 'Tanque',
+  fisico: 'Físico',
+  suporte: 'Suporte',
+  magia: 'Magia',
+};
+
+export function formatStackedTowerBuffLabel(buff: TowerBuff, count: number): string {
+  const resolved = resolveCanonicalTowerBuff(buff);
+  if (count <= 1) return resolved.shortLabel;
+
+  if (resolved.kind === 'type_stat' && resolved.element && resolved.stat) {
+    const elLabel = TOWER_ELEMENT_LABELS[resolved.element];
+    const total = Math.max(0, Math.floor(resolved.amount ?? 1)) * count;
+    const statLabel = resolved.stat === 'atk' ? 'ATQ' : 'Vida';
+    return `${elLabel} +${total} ${statLabel} (${count}x)`;
+  }
+
+  if (resolved.kind === 'global_stat' && resolved.stat) {
+    const total = Math.max(0, Math.floor(resolved.amount ?? 1)) * count;
+    const statLabel = resolved.stat === 'atk' ? 'ATQ' : 'Vida';
+    return `Global +${total} ${statLabel} (${count}x)`;
+  }
+
+  if (resolved.kind === 'rhythm') {
+    const total = Math.max(0, Math.floor(resolved.extraStartingMana ?? 1)) * count;
+    return `+${total} Poder T1 (${count}x)`;
+  }
+
+  if (resolved.kind === 'robustness') {
+    const total = Math.max(0, Math.floor(resolved.maxHpBonus ?? 2)) * count;
+    return `+${total} HP Máx (${count}x)`;
+  }
+
+  return `${count}x ${resolved.shortLabel}`;
+}
+
 export function createEmptyTowerBuffSummary(): TowerBuffSummary {
   return {
     heroMaxHpBonus: 0,
@@ -242,7 +299,8 @@ export function aggregateTowerBuffs(
   const summary = createEmptyTowerBuffSummary();
   if (!buffs || buffs.length === 0) return summary;
 
-  for (const buff of buffs) {
+  for (const rawBuff of buffs) {
+    const buff = resolveCanonicalTowerBuff(rawBuff);
     if (buff.kind === 'robustness') {
       summary.heroMaxHpBonus += Math.max(0, Math.floor(buff.maxHpBonus ?? 0));
     } else if (buff.kind === 'rhythm') {
@@ -271,7 +329,8 @@ export function summarizeActiveTowerBuffs(
   buffs: readonly TowerBuff[]
 ): Array<{ buff: TowerBuff; count: number }> {
   const map = new Map<string, { buff: TowerBuff; count: number }>();
-  for (const buff of buffs) {
+  for (const rawBuff of buffs) {
+    const buff = resolveCanonicalTowerBuff(rawBuff);
     if (buff.kind === 'heal') continue;
     const existing = map.get(buff.id);
     if (existing) {
@@ -486,8 +545,13 @@ export function completeTowerFloorVictory(
     now?: Date;
   }
 ): TowerRunState {
+  const hydratedBuffs = run.buffs.map(resolveCanonicalTowerBuff);
+  const effectiveMaxHp = Math.max(
+    Math.floor(run.maxHeroHp),
+    TOWER_STARTING_HERO_HP + aggregateTowerBuffs(hydratedBuffs).heroMaxHpBonus
+  );
   const clampedHp = Math.min(
-    run.maxHeroHp,
+    effectiveMaxHp,
     Math.max(1, Math.floor(survivingHeroHp))
   );
   const floorsCleared = Math.max(run.floorsCleared, run.currentFloor);
@@ -495,8 +559,8 @@ export function completeTowerFloorVictory(
     runSeed: run.runSeed,
     floorCleared: run.currentFloor,
     heroHp: clampedHp,
-    maxHeroHp: run.maxHeroHp,
-    activeBuffs: run.buffs,
+    maxHeroHp: effectiveMaxHp,
+    activeBuffs: hydratedBuffs,
     rng: options?.rng,
   });
 
@@ -504,6 +568,8 @@ export function completeTowerFloorVictory(
     ...run,
     floorsCleared,
     heroHp: clampedHp,
+    maxHeroHp: effectiveMaxHp,
+    buffs: hydratedBuffs,
     phase: 'choose_buff',
     pendingBuffChoices: choices,
     lastPresetId: options?.lastPresetId ?? run.lastPresetId,
@@ -516,14 +582,31 @@ export function advanceTowerRunWithBuff(
   chosenBuff: TowerBuff,
   now?: Date
 ): TowerRunState {
-  let nextMaxHp = run.maxHeroHp;
-  let nextHeroHp = run.heroHp;
+  const normalizedBuff = resolveCanonicalTowerBuff(chosenBuff);
+  const nextBuffs = [...run.buffs.map(resolveCanonicalTowerBuff), normalizedBuff];
+  const baseMaxHp = Math.max(
+    Math.floor(run.maxHeroHp),
+    TOWER_STARTING_HERO_HP + aggregateTowerBuffs(run.buffs).heroMaxHpBonus
+  );
+  let nextMaxHp = Math.max(
+    baseMaxHp +
+      (normalizedBuff.kind === 'robustness'
+        ? Math.max(0, Math.floor(normalizedBuff.maxHpBonus ?? 2))
+        : 0),
+    TOWER_STARTING_HERO_HP + aggregateTowerBuffs(nextBuffs).heroMaxHpBonus
+  );
+  let nextHeroHp = Math.min(nextMaxHp, Math.max(1, Math.floor(run.heroHp)));
 
-  if (chosenBuff.kind === 'heal') {
-    nextHeroHp = Math.min(nextMaxHp, nextHeroHp + (chosenBuff.healAmount ?? 5));
-  } else if (chosenBuff.kind === 'robustness') {
-    nextMaxHp = nextMaxHp + (chosenBuff.maxHpBonus ?? 2);
-    nextHeroHp = Math.min(nextMaxHp, nextHeroHp + (chosenBuff.healAmount ?? 2));
+  if (normalizedBuff.kind === 'heal') {
+    nextHeroHp = Math.min(
+      nextMaxHp,
+      nextHeroHp + Math.max(0, Math.floor(normalizedBuff.healAmount ?? 5))
+    );
+  } else if (normalizedBuff.kind === 'robustness') {
+    nextHeroHp = Math.min(
+      nextMaxHp,
+      nextHeroHp + Math.max(0, Math.floor(normalizedBuff.healAmount ?? 2))
+    );
   }
 
   return {
@@ -531,7 +614,7 @@ export function advanceTowerRunWithBuff(
     currentFloor: run.currentFloor + 1,
     heroHp: nextHeroHp,
     maxHeroHp: nextMaxHp,
-    buffs: [...run.buffs, chosenBuff],
+    buffs: nextBuffs,
     phase: 'in_battle',
     pendingBuffChoices: [],
     updatedAt: (now ?? new Date()).toISOString(),
@@ -601,14 +684,23 @@ export function loadActiveTowerRun(userId: string): TowerRunState | null {
   const map = readJsonMap<unknown>(TOWER_RUN_STORAGE_KEY);
   const entry = map[getUserStorageKey(userId)];
   if (!isValidTowerRunState(entry)) return null;
+  const hydratedBuffs = entry.buffs.map(resolveCanonicalTowerBuff);
+  const hydratedPending = entry.pendingBuffChoices.map(resolveCanonicalTowerBuff);
+  const maxHeroHp = Math.max(
+    1,
+    Math.floor(entry.maxHeroHp),
+    TOWER_STARTING_HERO_HP + aggregateTowerBuffs(hydratedBuffs).heroMaxHpBonus
+  );
   return {
     ...entry,
+    buffs: hydratedBuffs,
+    pendingBuffChoices: hydratedPending,
     deckAccessoryCardId:
       typeof entry.deckAccessoryCardId === 'string' ? entry.deckAccessoryCardId : null,
     currentFloor: Math.floor(entry.currentFloor),
     floorsCleared: Math.floor(entry.floorsCleared),
-    heroHp: Math.min(Math.floor(entry.maxHeroHp), Math.max(1, Math.floor(entry.heroHp))),
-    maxHeroHp: Math.max(1, Math.floor(entry.maxHeroHp)),
+    heroHp: Math.min(maxHeroHp, Math.max(1, Math.floor(entry.heroHp))),
+    maxHeroHp,
   };
 }
 

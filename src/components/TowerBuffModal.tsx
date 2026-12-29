@@ -11,7 +11,13 @@ import {
   Zap,
 } from 'lucide-react';
 import { ELEMENT_META } from '../game/elements';
-import type { TowerBuff, TowerRunState } from '../game/towerMode';
+import {
+  countActiveTowerBuffs,
+  formatStackedTowerBuffLabel,
+  summarizeActiveTowerBuffs,
+  type TowerBuff,
+  type TowerRunState,
+} from '../game/towerMode';
 import { ArenaChamferPlate } from './ArenaHudPrimitives';
 import { ElementIcon } from './ElementBadge';
 
@@ -113,6 +119,8 @@ export const TowerBuffModal: React.FC<TowerBuffModalProps> = ({
   })();
 
   const nextFloor = run.currentFloor + 1;
+  const activeBuffSummary = summarizeActiveTowerBuffs(run.buffs);
+  const activeBuffCount = countActiveTowerBuffs(run.buffs);
 
   return (
     <div
@@ -159,11 +167,45 @@ export const TowerBuffModal: React.FC<TowerBuffModalProps> = ({
               <Layers className="w-3 h-3 text-emerald-300 shrink-0" aria-hidden="true" />
               <span>Deck de 8 cartas renovado</span>
             </span>
+
+            {activeBuffCount > 0 && (
+              <span
+                data-testid="tower-buff-modal-active-count"
+                className="inline-flex items-center gap-1 rounded-full bg-[#0A1124] border border-[#E5C16C]/50 px-2.5 py-0.5 font-mono-num font-bold text-[#F6E2A5]"
+              >
+                <Sparkles className="w-3 h-3 text-[#E5C16C] shrink-0" aria-hidden="true" />
+                <span>
+                  {activeBuffCount}{' '}
+                  {activeBuffCount === 1 ? 'buff ativo' : 'buffs ativos'}
+                </span>
+              </span>
+            )}
           </div>
           <p className="text-xs text-slate-300">
-            Escolha 1 buff acumulativo para continuar subindo a Torre:
+            Escolha 1 buff fixo e acumulativo (permanece ativo em todos os próximos andares):
           </p>
         </div>
+
+        {activeBuffSummary.length > 0 && (
+          <div
+            data-testid="tower-buff-modal-active-summary"
+            className="rounded-xl bg-[#090F22]/90 border border-[#C89B3C]/40 px-3 py-2 space-y-1.5"
+          >
+            <p className="text-[10px] font-bold uppercase tracking-wider text-[#F6E2A5]">
+              Buffs acumulados na run ({activeBuffCount}):
+            </p>
+            <div className="flex flex-wrap gap-1">
+              {activeBuffSummary.map(({ buff, count }) => (
+                <span
+                  key={buff.id}
+                  className="rounded-md bg-[#121D3D] border border-[#E5C16C]/45 px-1.5 py-0.5 text-[10px] font-semibold text-[#FFF2C2]"
+                >
+                  {formatStackedTowerBuffLabel(buff, count)}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* 3 Buff Cards */}
         <div

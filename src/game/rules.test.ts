@@ -99,15 +99,23 @@ import {
   toDraftDeckEntries,
 } from './draftMode';
 import {
+  TOWER_RUN_STORAGE_KEY,
   advanceTowerRunWithBuff,
   aggregateTowerBuffs,
+  clearActiveTowerRun,
   completeTowerFloorVictory,
+  countActiveTowerBuffs,
   createTowerRun,
+  formatStackedTowerBuffLabel,
   getTowerBuffById,
   getTowerEnemyScaling,
   getTowerFloorStageId,
   isTowerStageId,
+  loadActiveTowerRun,
+  resolveCanonicalTowerBuff,
   rollTowerBuffChoices,
+  saveActiveTowerRun,
+  summarizeActiveTowerBuffs,
 } from './towerMode';
 import { findPlayerTowerRank, mapTowerRankingRows } from '../services/tower';
 import {
@@ -118,6 +126,7 @@ import {
   endTurn,
   executeAttack,
   getActiveSynergies,
+  getCardBaseCompactStats,
   getEffectiveAttack,
   getValidAttackTargets,
   hasSynergy,
@@ -5592,6 +5601,349 @@ test('Tower Mode economy (0 coins), mission progress, hydration, and ranking hel
   );
   assert.deepEqual(findPlayerTowerRank(ranking, 'u_a', 5), { rank: 2, bestFloor: 6 });
   assert.deepEqual(findPlayerTowerRank(ranking, 'u_unranked', 0), { rank: null, bestFloor: 0 });
+});
+
+test('Tower Mode persists and cumulatively reapplies multiple buffs across 4 consecutive floors and localStorage reloads', () => {
+  const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const storageMap = new Map<string, string>();
+  const mockLocalStorage = {
+    getItem: (key: string) => storageMap.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      storageMap.set(key, String(value));
+    },
+    removeItem: (key: string) => {
+      storageMap.delete(key);
+    },
+    clear: () => {
+      storageMap.clear();
+    },
+    key: (index: number) => Array.from(storageMap.keys())[index] ?? null,
+    get length() {
+      return storageMap.size;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: mockLocalStorage,
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    const fisicoCard = INITIAL_CARDS.find((c) => c.id === 'enrico')!;
+    const tanqueCard = INITIAL_CARDS.find((c) => c.id === 'thomas_t1')!;
+    const suporteCard = INITIAL_CARDS.find((c) => c.id === 'maga_t1')!;
+    const magiaCard = INITIAL_CARDS.find((c) => c.id === 'renan_sousa_t1')!;
+    const deckDefs = [
+      fisicoCard,
+      fisicoCard,
+      tanqueCard,
+      tanqueCard,
+      suporteCard,
+      suporteCard,
+      magiaCard,
+      magiaCard,
+    ];
+    const playerEntries = deckDefs.map((card) => ({ card, stage: 1 as const }));
+    const userId = 'tower_stack_user';
+
+    const fisicoBase = getCardBaseCompactStats(fisicoCard, 1);
+    const tanqueBase = getCardBaseCompactStats(tanqueCard, 1);
+
+    // Floor 1: starts with 0 buffs
+    let run = createTowerRun({
+      deckId: 'tower_stack_deck',
+      deckCardIds: deckDefs.map((c) => c.id),
+      deckAccessoryCardId: null,
+      runSeed: 9001,
+    });
+    const floor1 = createTowerFloorMatch({
+      run,
+      playerCards: playerEntries,
+      catalog: INITIAL_CARDS,
+      playerGoesFirst: true,
+      rng: createSeededRng(1001),
+    });
+    const f1Fisico = [...floor1.match.player.hand, ...floor1.match.player.deck].find(
+      (c) => c.card?.id === 'enrico'
+    )!;
+    assert.equal(f1Fisico.attack, fisicoBase.attack);
+    assert.equal(f1Fisico.hp, fisicoBase.hp);
+
+    // Win Floor 1 -> pick Buff A (Físico +1 ATQ) -> save & reload from localStorage
+    const buffFisicoAtk = getTowerBuffById('type_fisico_atk')!;
+    const buffGlobalHp = getTowerBuffById('global_hp_1')!;
+    const buffRhythm = getTowerBuffById('rhythm_mana')!;
+    const buffRobustness = getTowerBuffById('robustness_2')!;
+    const buffHeal = getTowerBuffById('heal_5')!;
+
+    run = completeTowerFloorVictory(run, 18, {
+      lastPresetId: floor1.encounter.basePreset.id,
+      rng: createSeededRng(1002),
+    });
+    run = advanceTowerRunWithBuff(run, buffFisicoAtk);
+    saveActiveTowerRun(userId, run);
+    const reloadedRun2 = loadActiveTowerRun(userId)!;
+    assert.equal(reloadedRun2.currentFloor, 2);
+    assert.equal(reloadedRun2.buffs.length, 1);
+    assert.equal(countActiveTowerBuffs(reloadedRun2.buffs), 1);
+
+    // Floor 2: keeps Buff A (+1 ATQ on Físico)
+    const floor2 = createTowerFloorMatch({
+      run: reloadedRun2,
+      playerCards: playerEntries,
+      catalog: INITIAL_CARDS,
+      playerGoesFirst: true,
+      rng: createSeededRng(2001),
+    });
+    const f2FisicoAll = [...floor2.match.player.hand, ...floor2.match.player.deck].filter(
+      (c) => c.card?.id === 'enrico'
+    );
+    assert.equal(f2FisicoAll.length, 2);
+    for (const c of f2FisicoAll) {
+      assert.equal(c.attack, fisicoBase.attack + 1);
+      assert.equal(c.hp, fisicoBase.hp);
+    }
+
+    // Win Floor 2 -> pick Buff B (same Físico +1 ATQ again) -> save & reload
+    run = completeTowerFloorVictory(reloadedRun2, 16, {
+      lastPresetId: floor2.encounter.basePreset.id,
+      rng: createSeededRng(2002),
+    });
+    run = advanceTowerRunWithBuff(run, buffFisicoAtk);
+    saveActiveTowerRun(userId, run);
+    const reloadedRun3 = loadActiveTowerRun(userId)!;
+    assert.equal(reloadedRun3.currentFloor, 3);
+    assert.equal(reloadedRun3.buffs.length, 2);
+    assert.equal(countActiveTowerBuffs(reloadedRun3.buffs), 2);
+    assert.equal(
+      formatStackedTowerBuffLabel(buffFisicoAtk, 2),
+      'Físico +2 ATQ (2x)'
+    );
+
+    // Floor 3: applies A + B (+2 ATQ on Físico) across renewed 8-card deck & preserves HP 16
+    const floor3 = createTowerFloorMatch({
+      run: reloadedRun3,
+      playerCards: playerEntries,
+      catalog: INITIAL_CARDS,
+      playerGoesFirst: true,
+      rng: createSeededRng(3001),
+    });
+    assert.equal(floor3.match.player.board.length, 0);
+    assert.equal(floor3.match.player.hand.length + floor3.match.player.deck.length, 8);
+    assert.equal(floor3.match.player.heroHp, 16);
+    for (const c of [...floor3.match.player.hand, ...floor3.match.player.deck].filter(
+      (x) => x.card?.id === 'enrico'
+    )) {
+      assert.equal(c.attack, fisicoBase.attack + 2);
+      assert.equal(c.hp, fisicoBase.hp);
+    }
+
+    // Win Floor 3 -> stack Global +1 HP, Ritmo (+1 Poder T1), Robustez (+2 HP máx), and instant Heal (+5 HP)
+    run = completeTowerFloorVictory(reloadedRun3, 11, {
+      lastPresetId: floor3.encounter.basePreset.id,
+      rng: createSeededRng(3002),
+    });
+    run = advanceTowerRunWithBuff(run, buffGlobalHp);
+    run = completeTowerFloorVictory(run, 11);
+    run = advanceTowerRunWithBuff(run, buffRhythm);
+    run = completeTowerFloorVictory(run, 11);
+    run = advanceTowerRunWithBuff(run, buffRobustness);
+    run = completeTowerFloorVictory(run, 13);
+    run = advanceTowerRunWithBuff(run, buffHeal);
+
+    // Instant heal does not inflate permanent active buff count
+    assert.equal(run.buffs.length, 6);
+    assert.equal(countActiveTowerBuffs(run.buffs), 5);
+    assert.equal(
+      summarizeActiveTowerBuffs(run.buffs).reduce((sum, item) => sum + item.count, 0),
+      countActiveTowerBuffs(run.buffs)
+    );
+    assert.equal(run.maxHeroHp, 22);
+    assert.equal(run.heroHp, 18);
+
+    // Verify loadActiveTowerRun rehydrates partial/legacy buffs missing numeric effect fields
+    const legacyPayload = {
+      [userId]: {
+        ...run,
+        maxHeroHp: 20, // intentionally stale to verify reconciliation with robustness buff
+        buffs: run.buffs.map(({ id, kind, title, description, shortLabel }) => ({
+          id,
+          kind,
+          title,
+          description,
+          shortLabel,
+        })),
+      },
+    };
+    mockLocalStorage.setItem(TOWER_RUN_STORAGE_KEY, JSON.stringify(legacyPayload));
+    const rehydrated = loadActiveTowerRun(userId)!;
+    assert.equal(rehydrated.maxHeroHp, 22);
+    assert.equal(resolveCanonicalTowerBuff(rehydrated.buffs[0]).element, 'fisico');
+    assert.equal(resolveCanonicalTowerBuff(rehydrated.buffs[0]).amount, 1);
+
+    const floorFinal = createTowerFloorMatch({
+      run: rehydrated,
+      playerCards: playerEntries,
+      catalog: INITIAL_CARDS,
+      playerGoesFirst: true,
+      rng: createSeededRng(4001),
+    });
+    assert.equal(floorFinal.match.player.maxHeroHp, 22);
+    assert.equal(floorFinal.match.player.heroHp, 18);
+    assert.equal(floorFinal.match.player.mana, 2);
+    assert.equal(floorFinal.match.player.maxMana, 2);
+    assert.equal(floorFinal.match.player.hand.length + floorFinal.match.player.deck.length, 8);
+
+    // Every Físico card in hand & deck has +2 ATQ / +1 Vida; every Tanque has +0 ATQ / +1 Vida
+    for (const c of [...floorFinal.match.player.hand, ...floorFinal.match.player.deck]) {
+      if (c.card?.id === 'enrico') {
+        assert.equal(c.attack, fisicoBase.attack + 2);
+        assert.equal(c.hp, fisicoBase.hp + 1);
+      } else if (c.card?.id === 'thomas_t1') {
+        assert.equal(c.attack, tanqueBase.attack);
+        assert.equal(c.hp, tanqueBase.hp + 1);
+      }
+    }
+
+    // Playing a card from hand & drawing a card both preserve all stacked buffs on the board
+    const stateWithEnoughMana = {
+      ...floorFinal.match,
+      player: { ...floorFinal.match.player, mana: 10, maxMana: 10 },
+    };
+    const playableFisico =
+      stateWithEnoughMana.player.hand.find((c) => c.card?.id === 'enrico') ??
+      (() => {
+        const afterEnemy = endTurn(endTurn(stateWithEnoughMana));
+        return afterEnemy.player.hand.find((c) => c.card?.id === 'enrico')!;
+      })();
+    const stateBeforePlay = stateWithEnoughMana.player.hand.some(
+      (c) => c.uid === playableFisico.uid
+    )
+      ? stateWithEnoughMana
+      : endTurn(endTurn(stateWithEnoughMana));
+    const afterPlay = playHandCard(
+      { ...stateBeforePlay, player: { ...stateBeforePlay.player, mana: 10 } },
+      playableFisico.uid,
+      createSeededRng(4002)
+    );
+    const summonedFisico = afterPlay.player.board.find((m) => m.uid === playableFisico.uid)!;
+    assert.equal(summonedFisico.attack, fisicoBase.attack + 2);
+    assert.equal(summonedFisico.hp, fisicoBase.hp + 1);
+    assert.equal(summonedFisico.maxHp, fisicoBase.hp + 1);
+
+    // Drawing cards on next turn preserves buffs
+    const drawnTurn = endTurn(endTurn(afterPlay));
+    const allPostDraw = [
+      ...drawnTurn.player.hand,
+      ...drawnTurn.player.deck,
+    ].filter((c) => c.card?.id === 'enrico');
+    for (const c of allPostDraw) {
+      assert.equal(c.attack, fisicoBase.attack + 2);
+      assert.equal(c.hp, fisicoBase.hp + 1);
+    }
+
+    // Clear resets active run completely (defeat / abandon)
+    clearActiveTowerRun(userId);
+    assert.equal(loadActiveTowerRun(userId), null);
+  } finally {
+    if (originalLocalStorage) {
+      Object.defineProperty(globalThis, 'localStorage', originalLocalStorage);
+    } else {
+      delete (globalThis as Record<string, unknown>).localStorage;
+    }
+  }
+});
+
+test('Zero regression across PvE, Weekly Mutator, Draft Mode, and PvP modes', () => {
+  const fisicoCard = INITIAL_CARDS.find((c) => c.id === 'enrico')!;
+  const tanqueCard = INITIAL_CARDS.find((c) => c.id === 'thomas_t1')!;
+  const baseFisico = getCardBaseCompactStats(fisicoCard, 1);
+  const deck = [
+    { card: fisicoCard, stage: 1 as const },
+    { card: tanqueCard, stage: 1 as const },
+    { card: fisicoCard, stage: 1 as const },
+    { card: tanqueCard, stage: 1 as const },
+  ];
+
+  // Normal PvE
+  const pveMatch = createArenaMatch({
+    playerCards: deck,
+    enemyCards: deck,
+    playerGoesFirst: true,
+    rng: createSeededRng(5001),
+  });
+  assert.equal(pveMatch.towerBuffs, undefined);
+  assert.equal(pveMatch.player.maxHeroHp, 20);
+  assert.equal(pveMatch.player.mana, 1);
+  assert.equal(
+    [...pveMatch.player.hand, ...pveMatch.player.deck].find((c) => c.card?.id === 'enrico')!.attack,
+    baseFisico.attack
+  );
+
+  // Weekly Mutator
+  const mutatorMatch = createArenaMatch({
+    playerCards: deck,
+    enemyCards: deck,
+    playerGoesFirst: true,
+    mutator: 'turbinado',
+    rng: createSeededRng(5002),
+  });
+  assert.equal(mutatorMatch.towerBuffs, undefined);
+  assert.equal(mutatorMatch.mutator, 'turbinado');
+  assert.equal(mutatorMatch.player.mana, 2);
+  assert.equal(mutatorMatch.enemy.mana, 1);
+
+  // Draft Mode
+  let draft = createDraftSession({ catalog: INITIAL_CARDS, seed: 5003 });
+  while (!isDraftComplete(draft)) {
+    draft = pickDraftCard(draft, draft.currentOptions[0].id, INITIAL_CARDS);
+  }
+  const draftMatch = createArenaMatch({
+    playerCards: toDraftDeckEntries(draft.pickedCards),
+    enemyCards: toDraftDeckEntries(draft.botDeck),
+    playerGoesFirst: true,
+    rng: createSeededRng(5005),
+  });
+  assert.equal(draftMatch.towerBuffs, undefined);
+  assert.equal(draftMatch.player.maxHeroHp, 20);
+  assert.equal(draftMatch.player.mana, 1);
+  for (const c of [...draftMatch.player.hand, ...draftMatch.player.deck]) {
+    if (c.card) {
+      const base = getCardBaseCompactStats(c.card, c.stage);
+      assert.equal(c.attack, base.attack);
+      assert.equal(c.hp, base.hp);
+    }
+  }
+
+  // PvP
+  const hostId = 'host-regression-1';
+  const guestId = 'guest-regression-2';
+  const pvpDeck = {
+    cardIds: deck.map((d) => d.card.id),
+    accessoryCardId: null,
+    stages: {},
+  };
+  const pvpRoom: PvpRoomRow = {
+    code: 'REG123',
+    host_id: hostId,
+    host_name: 'Host',
+    guest_id: guestId,
+    guest_name: 'Guest',
+    host_deck: pvpDeck,
+    guest_deck: pvpDeck,
+    seed: 5006,
+    status: 'playing',
+    winner_id: null,
+    created_at: '2026-12-29T15:00:00.000Z',
+    updated_at: '2026-12-29T15:00:00.000Z',
+  };
+  const pvpMatch = reconstructPvpMatchState(pvpRoom, [], hostId, INITIAL_CARDS)!;
+  assert.equal(pvpMatch.towerBuffs, undefined);
+  assert.equal(pvpMatch.player.maxHeroHp, 20);
+  assert.equal(
+    [...pvpMatch.player.hand, ...pvpMatch.player.deck].find((c) => c.card?.id === 'enrico')!.attack,
+    baseFisico.attack
+  );
 });
 
 test('Draft Mode eligible pool includes all 17 base cards and excludes promo/mythic/accessory/invalid cards', () => {

@@ -11,7 +11,7 @@ import {
   Trash2,
   Trophy,
 } from 'lucide-react';
-import type { TowerRunState } from '../game/towerMode';
+import { countActiveTowerBuffs, type TowerRunState } from '../game/towerMode';
 import type { TowerRankingEntry } from '../services/tower';
 
 export interface TowerModeCardProps {
@@ -111,6 +111,7 @@ export const TowerModeCard: React.FC<TowerModeCardProps> = ({
   const [rankingOpen, setRankingOpen] = useState(false);
 
   const hasActiveRun = Boolean(activeRun);
+  const activeBuffCount = activeRun ? countActiveTowerBuffs(activeRun.buffs) : 0;
   const continueFloor = activeRun
     ? activeRun.phase === 'choose_buff'
       ? activeRun.currentFloor + 1
@@ -169,8 +170,8 @@ export const TowerModeCard: React.FC<TowerModeCardProps> = ({
                   <span className="text-slate-500">·</span>
                   <Sparkles className="w-3 h-3 text-[#E5C16C] shrink-0" aria-hidden="true" />
                   <span className="font-mono-num">
-                    {activeRun.buffs.length}{' '}
-                    {activeRun.buffs.length === 1 ? 'buff' : 'buffs'}
+                    {activeBuffCount}{' '}
+                    {activeBuffCount === 1 ? 'buff ativo' : 'buffs ativos'}
                   </span>
                 </span>
               )}

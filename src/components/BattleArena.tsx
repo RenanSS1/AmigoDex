@@ -53,6 +53,7 @@ import {
   createTowerFloorMatch,
   endTurn,
   executeAttack,
+  getCardBaseCompactStats,
   getEffectiveAttack,
   getPassiveAtkBonus,
   getSynergyAtkBonus,
@@ -156,7 +157,9 @@ import {
   advanceTowerRunWithBuff,
   clearActiveTowerRun,
   completeTowerFloorVictory,
+  countActiveTowerBuffs,
   createTowerRun,
+  formatStackedTowerBuffLabel,
   isTowerStageId,
   loadActiveTowerRun,
   loadLocalTowerBestFloor,
@@ -294,6 +297,8 @@ interface PreviewCardData {
   cost: number;
   attack: number;
   hp: number;
+  baseAttack?: number;
+  baseHp?: number;
   taunt: boolean;
   shield?: boolean;
   charge?: boolean;
@@ -1228,6 +1233,18 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   const myUserIdRef = useRef<string>('');
   const catalogRef = useRef(catalog);
   const towerLastPresetIdRef = useRef<string | undefined>(undefined);
+  const activeTowerRunRef = useRef<TowerRunState | null>(null);
+  const towerInSessionRef = useRef(false);
+
+  const syncActiveTowerRun = (next: TowerRunState | null) => {
+    activeTowerRunRef.current = next;
+    setActiveTowerRun(next);
+  };
+
+  const syncTowerInSession = (active: boolean) => {
+    towerInSessionRef.current = active;
+    setTowerInSession(active);
+  };
   const emoteSeqRef = useRef(1);
   const playerEmoteTimerRef = useRef<number | null>(null);
   const enemyEmoteTimerRef = useRef<number | null>(null);
@@ -2737,7 +2754,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   // Load saved Tower run & personal best floor per user
   useEffect(() => {
     const userId = profile?.id ?? 'local';
-    setActiveTowerRun(loadActiveTowerRun(userId));
+    syncActiveTowerRun(loadActiveTowerRun(userId));
     setLocalTowerBestFloor(loadLocalTowerBestFloor(userId));
   }, [profile?.id]);
 
@@ -2847,7 +2864,8 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         });
       } else if (selectedPreset) {
         const safeTurns = normalizePveRounds(match.turnNumber);
-        const isTower = isTowerStageId(selectedPreset.id) && towerInSession;
+        const currentTowerRun = activeTowerRunRef.current;
+        const isTower = isTowerStageId(selectedPreset.id) && towerInSessionRef.current;
         const isDraft = isDraftStageId(selectedPreset.id) && draftInSession;
         const isWeeklyMutator = isWeeklyMutatorStageId(selectedPreset.id);
         const mutatorDef = isWeeklyMutator
@@ -2855,13 +2873,15 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           : undefined;
         const userId = profile?.id ?? 'local';
         let nextTowerBest = effectiveTowerBestFloor;
+        let towerFloorForOutcome = currentTowerRun?.currentFloor;
+        let towerFloorsClearedForOutcome = currentTowerRun?.floorsCleared;
 
-        if (isTower && activeTowerRun) {
+        if (isTower && currentTowerRun) {
           if (won) {
-            nextTowerBest = saveLocalTowerBestFloor(userId, activeTowerRun.currentFloor);
+            nextTowerBest = saveLocalTowerBestFloor(userId, currentTowerRun.currentFloor);
             setLocalTowerBestFloor(nextTowerBest);
             if (!profile?.isTestAccount && isSupabaseConfigured && isSupabaseSignedIn) {
-              void recordTowerFloor(activeTowerRun.currentFloor)
+              void recordTowerFloor(currentTowerRun.currentFloor)
                 .then((serverBest) => {
                   if (serverBest > 0) {
                     setLocalTowerBestFloor((prev) => Math.max(prev, serverBest));
@@ -2872,15 +2892,17 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                   // Recorde local já salvo; evita bloquear fluxo de escolha de buff
                 });
             }
-            const nextRun = completeTowerFloorVictory(activeTowerRun, match.player.heroHp, {
+            const nextRun = completeTowerFloorVictory(currentTowerRun, match.player.heroHp, {
               lastPresetId: towerLastPresetIdRef.current,
             });
+            towerFloorForOutcome = nextRun.currentFloor;
+            towerFloorsClearedForOutcome = nextRun.floorsCleared;
             saveActiveTowerRun(userId, nextRun);
-            setActiveTowerRun(nextRun);
+            syncActiveTowerRun(nextRun);
             setTowerBuffModalRun(nextRun);
           } else {
             clearActiveTowerRun(userId);
-            setActiveTowerRun(null);
+            syncActiveTowerRun(null);
             setTowerBuffModalRun(null);
           }
         } else if (won && isWeeklyMutator) {
@@ -2926,9 +2948,8 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
             isWeeklyMutator,
             isTower,
             isDraft,
-            towerFloor: isTower && activeTowerRun ? activeTowerRun.currentFloor : undefined,
-            towerFloorsCleared:
-              isTower && activeTowerRun ? activeTowerRun.floorsCleared : undefined,
+            towerFloor: isTower ? towerFloorForOutcome : undefined,
+            towerFloorsCleared: isTower ? towerFloorsClearedForOutcome : undefined,
             towerBestFloor: isTower ? nextTowerBest : undefined,
             mutatorName: mutatorDef?.name,
             opponentName: selectedPreset.name,
@@ -3019,7 +3040,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     setSelectedPreset(preset);
     setActiveMutatorId(mutator ?? null);
     setMutatorTooltipOpen(false);
-    setTowerInSession(false);
+    syncTowerInSession(false);
     setTowerFloorScaling(null);
     setTowerBuffModalRun(null);
     setTowerTooltipOpen(false);
@@ -3101,7 +3122,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     setSelectedPreset(encounter.battlePreset);
     setActiveMutatorId(null);
     setMutatorTooltipOpen(false);
-    setTowerInSession(true);
+    syncTowerInSession(true);
     setTowerFloorScaling(encounter.scaling);
     setTowerBuffModalRun(null);
     setTowerTooltipOpen(false);
@@ -3141,30 +3162,33 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
       deckAccessoryCardId: playerAccessoryEntry?.card.id ?? null,
     });
     saveActiveTowerRun(userId, newRun);
-    setActiveTowerRun(newRun);
+    syncActiveTowerRun(newRun);
     launchTowerFloorBattle(newRun);
   };
 
   const continueSavedTowerRun = () => {
-    if (!activeTowerRun) {
+    const userId = profile?.id ?? 'local';
+    const savedRun = activeTowerRunRef.current ?? loadActiveTowerRun(userId);
+    if (!savedRun) {
       startNewTowerRun();
       return;
     }
-    if (activeTowerRun.phase === 'choose_buff') {
+    syncActiveTowerRun(savedRun);
+    if (savedRun.phase === 'choose_buff') {
       soundFx.playClick();
-      setTowerBuffModalRun(activeTowerRun);
+      setTowerBuffModalRun(savedRun);
       return;
     }
-    launchTowerFloorBattle(activeTowerRun);
+    launchTowerFloorBattle(savedRun);
   };
 
   const handleConfirmTowerBuff = (buff: TowerBuff) => {
-    const sourceRun = towerBuffModalRun ?? activeTowerRun;
-    if (!sourceRun) return;
+    const sourceRun = towerBuffModalRun ?? activeTowerRunRef.current;
+    if (!sourceRun || sourceRun.phase !== 'choose_buff') return;
     const userId = profile?.id ?? 'local';
     const nextRun = advanceTowerRunWithBuff(sourceRun, buff);
     saveActiveTowerRun(userId, nextRun);
-    setActiveTowerRun(nextRun);
+    syncActiveTowerRun(nextRun);
     setTowerBuffModalRun(null);
     soundFx.playClick();
     launchTowerFloorBattle(nextRun);
@@ -3178,10 +3202,10 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   const handleAbandonTowerRun = () => {
     const userId = profile?.id ?? 'local';
     clearActiveTowerRun(userId);
-    setActiveTowerRun(null);
+    syncActiveTowerRun(null);
     setTowerBuffModalRun(null);
     setTowerExitConfirmOpen(false);
-    if (towerInSession) {
+    if (towerInSessionRef.current) {
       exitBattle();
     }
   };
@@ -3223,7 +3247,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     setSelectedPreset(draftSession.battlePreset);
     setActiveMutatorId(null);
     setMutatorTooltipOpen(false);
-    setTowerInSession(false);
+    syncTowerInSession(false);
     setTowerFloorScaling(null);
     setTowerBuffModalRun(null);
     setTowerTooltipOpen(false);
@@ -3296,7 +3320,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     setSelectedPreset(null);
     setActiveMutatorId(null);
     setMutatorTooltipOpen(false);
-    setTowerInSession(false);
+    syncTowerInSession(false);
     setTowerFloorScaling(null);
     setTowerBuffModalRun(null);
     setTowerTooltipOpen(false);
@@ -4047,6 +4071,10 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
     isTowerMatch && activeTowerRun
       ? summarizeActiveTowerBuffs(activeTowerRun.buffs)
       : [];
+  const activeTowerBuffCount =
+    isTowerMatch && activeTowerRun
+      ? countActiveTowerBuffs(activeTowerRun.buffs)
+      : 0;
   const activeMutatorDef = match.mutator ? getWeeklyMutatorById(match.mutator) : undefined;
   const opponentDisplayName = pvpRoom
     ? getPvpOpponentInfo(pvpRoom).opponentName
@@ -4408,13 +4436,13 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
             <span className="font-mono-num whitespace-nowrap">
               Andar {activeTowerRun.currentFloor}
             </span>
-            {activeTowerRun.buffs.length > 0 && (
+            {activeTowerBuffCount > 0 && (
               <>
                 <span className="text-slate-500">·</span>
                 <Sparkles className="w-2.5 h-2.5 text-sky-300 shrink-0" aria-hidden="true" />
                 <span className="font-mono-num text-sky-200 whitespace-nowrap">
-                  {activeTowerRun.buffs.length}{' '}
-                  {activeTowerRun.buffs.length === 1 ? 'buff' : 'buffs'}
+                  {activeTowerBuffCount}{' '}
+                  {activeTowerBuffCount === 1 ? 'buff ativo' : 'buffs ativos'}
                 </span>
               </>
             )}
@@ -4459,16 +4487,20 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                 )}
 
               {activeTowerBuffSummary.length > 0 ? (
-                <div className="flex flex-wrap gap-1 pt-0.5">
-                  {activeTowerBuffSummary.map(({ buff, count }) => (
-                    <span
-                      key={buff.id}
-                      className="rounded-md bg-[#121D3D] border border-[#E5C16C]/45 px-1.5 py-0.5 text-[10px] font-semibold text-[#FFF2C2]"
-                    >
-                      {count > 1 ? `${count}x ` : ''}
-                      {buff.shortLabel}
-                    </span>
-                  ))}
+                <div className="space-y-1 pt-0.5">
+                  <p className="text-[9.5px] font-bold uppercase tracking-wider text-sky-200/90">
+                    Buffs ativos ({activeTowerBuffCount})
+                  </p>
+                  <div className="flex flex-wrap gap-1">
+                    {activeTowerBuffSummary.map(({ buff, count }) => (
+                      <span
+                        key={buff.id}
+                        className="rounded-md bg-[#121D3D] border border-[#E5C16C]/45 px-1.5 py-0.5 text-[10px] font-semibold text-[#FFF2C2]"
+                      >
+                        {formatStackedTowerBuffLabel(buff, count)}
+                      </span>
+                    ))}
+                  </div>
                 </div>
               ) : (
                 <p className="text-[10px] text-slate-300">
@@ -4625,6 +4657,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
               {match.enemy.board.map((minion) => {
                 const isTarget = validTargets.minionUids.includes(minion.uid);
                 const effAtk = getEffectiveAttack(minion);
+                const baseStats = getCardBaseCompactStats(minion.card, minion.stage);
                 const hasAtkBonus = getPassiveAtkBonus(minion) > 0;
                 const unitEvent = latestUnitEvent(minion.uid);
                 const isPassiveActive = passiveHighlight?.sourceUid === minion.uid;
@@ -4683,6 +4716,8 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                         cost: minion.cost,
                         attack: effAtk,
                         hp: minion.hp,
+                        baseAttack: baseStats.attack,
+                        baseHp: baseStats.hp,
                         taunt: minion.taunt,
                         shield: minion.shield,
                         charge: minion.charge,
@@ -4697,6 +4732,8 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                         cost: minion.cost,
                         attack: effAtk,
                         hp: minion.hp,
+                        baseAttack: baseStats.attack,
+                        baseHp: baseStats.hp,
                         taunt: minion.taunt,
                         shield: minion.shield,
                         charge: minion.charge,
@@ -4987,10 +5024,10 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                   board: match.player.board,
                   isAttacking: isReady,
                 });
-                const hasAtkBonus =
-                  getPassiveAtkBonus(minion) +
-                    getSynergyAtkBonus(minion, match.player.board, isReady) >
-                  0;
+                const baseStats = getCardBaseCompactStats(minion.card, minion.stage);
+                const hasAtkBonus = effAtk > baseStats.attack;
+                const isHpDamaged = minion.hp < minion.maxHp;
+                const hasHpBonus = !isHpDamaged && minion.hp > baseStats.hp;
                 const isSelected = selectedAttackerUid === minion.uid;
                 const unitEvent = latestUnitEvent(minion.uid);
                 const isPassiveActive = passiveHighlight?.sourceUid === minion.uid;
@@ -5051,6 +5088,8 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                         cost: minion.cost,
                         attack: effAtk,
                         hp: minion.hp,
+                        baseAttack: baseStats.attack,
+                        baseHp: baseStats.hp,
                         taunt: minion.taunt,
                         shield: minion.shield,
                         charge: minion.charge,
@@ -5065,6 +5104,8 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                         cost: minion.cost,
                         attack: effAtk,
                         hp: minion.hp,
+                        baseAttack: baseStats.attack,
+                        baseHp: baseStats.hp,
                         taunt: minion.taunt,
                         shield: minion.shield,
                         charge: minion.charge,
@@ -5201,17 +5242,23 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
 
                     {/* Attack & Life Medallions */}
                     <span
-                      className={`absolute -bottom-2.5 -left-1.5 w-[22px] h-[22px] rounded-full bg-gradient-to-b from-[#E5C16C] to-[#785313] border flex items-center justify-center font-mono-num text-[11px] font-extrabold shadow ${
+                      data-buffed={hasAtkBonus ? 'true' : 'false'}
+                      className={`absolute -bottom-2.5 -left-1.5 w-[22px] h-[22px] rounded-full border flex items-center justify-center font-mono-num text-[11px] font-extrabold shadow ${
                         hasAtkBonus
-                          ? 'border-emerald-300 text-emerald-100 ring-1 ring-emerald-400/80'
-                          : 'border-[#FFF0C2] text-white'
+                          ? 'bg-gradient-to-b from-emerald-500 to-emerald-800 border-[#FDE68A] text-[#ECFDF5] ring-1 ring-emerald-300/80 shadow-[0_0_10px_rgba(52,211,153,0.7)]'
+                          : 'bg-gradient-to-b from-[#E5C16C] to-[#785313] border-[#FFF0C2] text-white'
                       }`}
                     >
                       {effAtk}
                     </span>
                     <span
-                      className={`absolute -bottom-2.5 -right-1.5 w-[22px] h-[22px] rounded-full border border-[#F6E2A5] flex items-center justify-center font-mono-num text-[11px] font-extrabold text-white shadow ${
-                        minion.hp < minion.maxHp ? 'bg-rose-700' : 'bg-red-600'
+                      data-buffed={hasHpBonus ? 'true' : 'false'}
+                      className={`absolute -bottom-2.5 -right-1.5 w-[22px] h-[22px] rounded-full border flex items-center justify-center font-mono-num text-[11px] font-extrabold shadow ${
+                        isHpDamaged
+                          ? 'bg-rose-700 border-[#F6E2A5] text-white'
+                          : hasHpBonus
+                          ? 'bg-gradient-to-b from-emerald-500 to-teal-800 border-[#FDE68A] text-[#ECFDF5] ring-1 ring-emerald-300/80 shadow-[0_0_10px_rgba(52,211,153,0.7)]'
+                          : 'bg-red-600 border-[#F6E2A5] text-white'
                       }`}
                     >
                       {minion.hp}
@@ -5431,6 +5478,16 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           {match.player.hand.map((hc, idx) => {
             const len = match.player.hand.length;
             const isAccessory = isHandCardAccessory(hc);
+            const handBaseStats =
+              !hc.isCoin && !isAccessory && hc.card
+                ? getCardBaseCompactStats(hc.card, hc.stage)
+                : null;
+            const isHandAtkBuffed = Boolean(
+              handBaseStats && hc.attack > handBaseStats.attack
+            );
+            const isHandHpBuffed = Boolean(
+              handBaseStats && hc.hp > handBaseStats.hp
+            );
             const playable = isPlayerTurn && canPlayHandCard(match.player, hc);
             const isSelected = selectedHandUid === hc.uid;
             const isHovered = hoveredHandUid === hc.uid;
@@ -5583,14 +5640,24 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                     ) : (
                       <div className="px-[3px] pb-[3px] pt-[1px] bg-[#0A0F20] flex items-center justify-between relative z-10 shrink-0">
                         <span
+                          data-buffed={isHandAtkBuffed ? 'true' : 'false'}
                           aria-label={`Ataque ${hc.attack}`}
-                          className="min-w-[18px] h-[16px] px-1 rounded-full bg-gradient-to-b from-[#E5C16C] to-[#785313] border border-[#FFF0C2] flex items-center justify-center font-mono-num text-[9.5px] font-extrabold text-white leading-none shadow-sm"
+                          className={`min-w-[18px] h-[16px] px-1 rounded-full border flex items-center justify-center font-mono-num text-[9.5px] font-extrabold leading-none shadow-sm ${
+                            isHandAtkBuffed
+                              ? 'bg-gradient-to-b from-emerald-500 to-emerald-800 border-[#FDE68A] text-[#ECFDF5] ring-1 ring-emerald-300/80 shadow-[0_0_8px_rgba(52,211,153,0.75)]'
+                              : 'bg-gradient-to-b from-[#E5C16C] to-[#785313] border-[#FFF0C2] text-white'
+                          }`}
                         >
                           {hc.attack}
                         </span>
                         <span
+                          data-buffed={isHandHpBuffed ? 'true' : 'false'}
                           aria-label={`Vida ${hc.hp}`}
-                          className="min-w-[18px] h-[16px] px-1 rounded-full bg-red-600 border border-[#F6E2A5] flex items-center justify-center font-mono-num text-[9.5px] font-extrabold text-white leading-none shadow-sm"
+                          className={`min-w-[18px] h-[16px] px-1 rounded-full border flex items-center justify-center font-mono-num text-[9.5px] font-extrabold leading-none shadow-sm ${
+                            isHandHpBuffed
+                              ? 'bg-gradient-to-b from-emerald-500 to-teal-800 border-[#FDE68A] text-[#ECFDF5] ring-1 ring-emerald-300/80 shadow-[0_0_8px_rgba(52,211,153,0.75)]'
+                              : 'bg-red-600 border-[#F6E2A5] text-white'
+                          }`}
                         >
                           {hc.hp}
                         </span>
@@ -5675,17 +5742,42 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
-                {!selectedHandCard.isCoin && !isHandCardAccessory(selectedHandCard) && (
-                  <div className="flex items-center gap-1 font-mono-num text-xs font-extrabold">
-                    <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-950/90 border border-[#E5C16C]/70 px-1.5 py-0.5 text-[#FDE68A]">
-                      <Sword className="w-3 h-3" />
-                      {selectedHandCard.attack}
-                    </span>
-                    <span className="inline-flex items-center rounded-full bg-rose-950/90 border border-rose-400/70 px-1.5 py-0.5 text-rose-200">
-                      ♥ {selectedHandCard.hp}
-                    </span>
-                  </div>
-                )}
+                {!selectedHandCard.isCoin && !isHandCardAccessory(selectedHandCard) && (() => {
+                  const selBase = selectedHandCard.card
+                    ? getCardBaseCompactStats(selectedHandCard.card, selectedHandCard.stage)
+                    : null;
+                  const atkDelta = selBase ? selectedHandCard.attack - selBase.attack : 0;
+                  const hpDelta = selBase ? selectedHandCard.hp - selBase.hp : 0;
+                  return (
+                    <div className="flex items-center gap-1 font-mono-num text-xs font-extrabold">
+                      <span
+                        className={`inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 ${
+                          atkDelta > 0
+                            ? 'bg-emerald-950/90 border-emerald-400/85 text-emerald-200'
+                            : 'bg-amber-950/90 border-[#E5C16C]/70 text-[#FDE68A]'
+                        }`}
+                      >
+                        <Sword className="w-3 h-3" />
+                        {selectedHandCard.attack}
+                        {atkDelta > 0 && (
+                          <span className="text-[10px] text-[#FDE68A]">(+{atkDelta})</span>
+                        )}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 ${
+                          hpDelta > 0
+                            ? 'bg-emerald-950/90 border-emerald-400/85 text-emerald-200'
+                            : 'bg-rose-950/90 border-rose-400/70 text-rose-200'
+                        }`}
+                      >
+                        ♥ {selectedHandCard.hp}
+                        {hpDelta > 0 && (
+                          <span className="text-[10px] text-[#FDE68A]">(+{hpDelta})</span>
+                        )}
+                      </span>
+                    </div>
+                  );
+                })()}
                 <button
                   type="button"
                   aria-label="Fechar preview da mão"
@@ -5783,7 +5875,9 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                   {coinTossPhase === 'flipping'
                     ? 'Decidindo a ordem de turno (50/50)'
                     : match.firstSide === 'player'
-                    ? '3 cartas iniciais · 1/1 Poder'
+                    ? `3 cartas iniciais · ${match.player.mana}/${match.player.maxMana} Poder`
+                    : match.player.maxMana > 0
+                    ? `Você recebeu 4 cartas + Cristal de Poder (+${match.player.maxMana} Poder inicial)`
                     : 'Você recebeu 4 cartas + Cristal de Poder (+1 Poder)'}
                 </p>
               </div>
@@ -5857,15 +5951,41 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                 </button>
               </div>
 
-              {!previewCard.isCoin && (
-                <div className="flex items-center gap-3 font-mono-num text-xs text-slate-200">
-                  <span className="text-sky-300 font-bold">Poder {previewCard.cost}</span>
-                  <span className="inline-flex items-center gap-1 text-amber-300 font-bold">
-                    <Sword className="w-3.5 h-3.5" /> {previewCard.attack}
-                  </span>
-                  <span className="text-rose-300 font-bold">HP {previewCard.hp}</span>
-                </div>
-              )}
+              {!previewCard.isCoin && (() => {
+                const atkDelta =
+                  typeof previewCard.baseAttack === 'number'
+                    ? previewCard.attack - previewCard.baseAttack
+                    : 0;
+                const hpDelta =
+                  typeof previewCard.baseHp === 'number'
+                    ? previewCard.hp - previewCard.baseHp
+                    : 0;
+                return (
+                  <div className="flex items-center gap-3 font-mono-num text-xs text-slate-200">
+                    <span className="text-sky-300 font-bold">Poder {previewCard.cost}</span>
+                    <span
+                      className={`inline-flex items-center gap-1 font-bold ${
+                        atkDelta > 0 ? 'text-emerald-300' : 'text-amber-300'
+                      }`}
+                    >
+                      <Sword className="w-3.5 h-3.5" /> {previewCard.attack}
+                      {atkDelta > 0 && (
+                        <span className="text-[11px] text-[#FDE68A]">(+{atkDelta})</span>
+                      )}
+                    </span>
+                    <span
+                      className={`font-bold ${
+                        hpDelta > 0 ? 'text-emerald-300' : 'text-rose-300'
+                      }`}
+                    >
+                      HP {previewCard.hp}
+                      {hpDelta > 0 && (
+                        <span className="ml-1 text-[11px] text-[#FDE68A]">(+{hpDelta})</span>
+                      )}
+                    </span>
+                  </div>
+                );
+              })()}
 
               <div className="rounded-xl bg-[#101730] border border-[#C89B3C]/35 p-3">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-[#E5C16C]">

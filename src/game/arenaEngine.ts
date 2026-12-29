@@ -3,6 +3,7 @@ import { getScaledStats, toCompactAttack, toCompactHealth } from './evolution';
 import {
   aggregateTowerBuffs,
   getTowerFloorEncounter,
+  resolveCanonicalTowerBuff,
   type TowerBuff,
   type TowerEnemyScaling,
   type TowerFloorEncounter,
@@ -277,6 +278,20 @@ export function canPlayHandCard(
   return Boolean(handCard.card) && sideState.board.length < MAX_BOARD_SIZE;
 }
 
+export function getCardBaseCompactStats(
+  card: Pick<CardDefinition, 'cardKind' | 'baseHp' | 'baseAtk' | 'baseDef' | 'baseSpd'>,
+  stage: EvolutionStage
+): { attack: number; hp: number } {
+  if ((card.cardKind ?? 'miniao') === 'acessorio') {
+    return { attack: 0, hp: 0 };
+  }
+  const scaled = getScaledStats(card, stage);
+  return {
+    attack: toCompactAttack(scaled.atk),
+    hp: toCompactHealth(scaled.hp),
+  };
+}
+
 function makeHandCard(
   entry: DeckCardEntry,
   uid: string,
@@ -284,7 +299,7 @@ function makeHandCard(
 ): HandCard {
   const cardKind: CardKind = entry.card.cardKind ?? 'miniao';
   const isAccessory = cardKind === 'acessorio';
-  const scaled = getScaledStats(entry.card, entry.stage);
+  const baseStats = getCardBaseCompactStats(entry.card, entry.stage);
   const bonusAtk = isAccessory ? 0 : statBonus?.atk ?? 0;
   const bonusHp = isAccessory ? 0 : statBonus?.hp ?? 0;
   return {
@@ -295,8 +310,8 @@ function makeHandCard(
     card: entry.card,
     stage: entry.stage,
     name: entry.card.name,
-    attack: isAccessory ? 0 : toCompactAttack(scaled.atk) + bonusAtk,
-    hp: isAccessory ? 0 : toCompactHealth(scaled.hp) + bonusHp,
+    attack: isAccessory ? 0 : baseStats.attack + bonusAtk,
+    hp: isAccessory ? 0 : baseStats.hp + bonusHp,
     taunt: isAccessory ? false : isCardTaunt(entry.card),
     shield: isAccessory ? false : isCardShield(entry.card),
     charge: isAccessory ? false : isCardCharge(entry.card),
@@ -353,7 +368,11 @@ export function createArenaMatch(params: {
   const startingHp = mutatorRules.startingHeroHp;
   const firstMana = Math.min(MAX_MANA, 1 + mutatorRules.extraStartingMana);
   const secondMana = Math.min(MAX_MANA, mutatorRules.extraStartingMana);
-  const towerSummary = aggregateTowerBuffs(params.towerBuffs);
+  const normalizedTowerBuffs =
+    params.towerBuffs && params.towerBuffs.length > 0
+      ? params.towerBuffs.map(resolveCanonicalTowerBuff)
+      : undefined;
+  const towerSummary = aggregateTowerBuffs(normalizedTowerBuffs);
 
   const playerMaxHeroHp = startingHp + towerSummary.heroMaxHpBonus;
   const playerStartingHeroHp =
@@ -395,7 +414,7 @@ export function createArenaMatch(params: {
     ? [...params.enemyCards, params.enemyAccessory]
     : params.enemyCards;
 
-  const hasTowerBuffs = Boolean(params.towerBuffs && params.towerBuffs.length > 0);
+  const hasTowerBuffs = Boolean(normalizedTowerBuffs && normalizedTowerBuffs.length > 0);
   const hasEnemyScaling = enemyBonusMinionAtk > 0 || enemyBonusMinionHp > 0;
 
   let uidCounter = 1;
@@ -466,7 +485,7 @@ export function createArenaMatch(params: {
     winner: null,
     endReason: null,
     ...(params.mutator ? { mutator: params.mutator } : {}),
-    ...(hasTowerBuffs ? { towerBuffs: [...params.towerBuffs!] } : {}),
+    ...(hasTowerBuffs ? { towerBuffs: [...normalizedTowerBuffs!] } : {}),
     log: [
       playerGoesFirst
         ? `Você começa em 1º (3 cartas, ${playerFirstMana}/${playerFirstMana} Poder).`
