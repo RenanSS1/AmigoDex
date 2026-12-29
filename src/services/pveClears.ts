@@ -1,3 +1,4 @@
+import { isWeeklyMutatorStageId } from '../game/weeklyMutator';
 import { isSupabaseConfigured, supabase } from './supabase';
 
 export interface PveStageClearEntry {
@@ -48,6 +49,21 @@ function compareClearChronologically(a: PveStageClearEntry, b: PveStageClearEntr
   return a.userId.localeCompare(b.userId);
 }
 
+function compareClearByFewestRounds(a: PveStageClearEntry, b: PveStageClearEntry): number {
+  if (a.rounds !== b.rounds) {
+    return a.rounds - b.rounds;
+  }
+  return compareClearChronologically(a, b);
+}
+
+function getStageClearComparator(
+  stageId: string
+): (a: PveStageClearEntry, b: PveStageClearEntry) => number {
+  return isWeeklyMutatorStageId(stageId)
+    ? compareClearByFewestRounds
+    : compareClearChronologically;
+}
+
 /**
  * Converte linhas brutas da RPC `get_pve_stage_clears_summary()` em entries tipadas e sanitizadas.
  */
@@ -81,7 +97,8 @@ export function mapPveStageClearRows(rows: unknown): PveStageClearEntry[] {
 
 /**
  * Agrupa clears por fase deduplicando por usuário (mantém o clearedAt mais antigo
- * e o menor número de rounds) e ordenando cronologicamente por clearedAt ASC.
+ * e o menor número de rounds). Fases do Mutador da Semana ordenam por menos rounds
+ * (desempate por clearedAt ASC); demais fases ordenam cronologicamente por clearedAt ASC.
  */
 export function groupPveStageClearsByStage(
   entries: readonly PveStageClearEntry[]
@@ -127,7 +144,7 @@ export function groupPveStageClearsByStage(
 
   const summaries: Record<string, PveStageClearSummary> = {};
   for (const [stageId, stageMap] of byStage.entries()) {
-    const clears = Array.from(stageMap.values()).sort(compareClearChronologically);
+    const clears = Array.from(stageMap.values()).sort(getStageClearComparator(stageId));
     summaries[stageId] = {
       stageId,
       totalClears: clears.length,
@@ -180,7 +197,7 @@ export function mergeLocalPveStageClear(
             : item
         );
 
-  nextClears.sort(compareClearChronologically);
+  nextClears.sort(getStageClearComparator(stageId));
 
   return {
     ...summaries,

@@ -4042,6 +4042,57 @@ test('PvE stage clears helpers: normalization, row mapping, chronological 1st cl
     afterBetterReplay.creator_challenge.firstClear?.clearedAt,
     '2026-12-23T10:00:00.000Z'
   );
+
+  // Weekly mutator stages sort by fewest rounds first, breaking ties chronologically
+  const weeklyStageId = 'weekly_mutator_2026-W53';
+  const weeklyGrouped = groupPveStageClearsByStage([
+    {
+      stageId: weeklyStageId,
+      userId: 'u1',
+      displayName: 'Renan Sousa',
+      rounds: 6,
+      clearedAt: '2026-12-29T16:30:00.000Z',
+    },
+    {
+      stageId: weeklyStageId,
+      userId: 'u2',
+      displayName: 'David Bezerra',
+      rounds: 4,
+      clearedAt: '2026-12-29T16:33:00.000Z',
+    },
+    {
+      stageId: weeklyStageId,
+      userId: 'u3',
+      displayName: 'Tied Earlier',
+      rounds: 4,
+      clearedAt: '2026-12-29T16:31:00.000Z',
+    },
+  ]);
+
+  assert.equal(weeklyGrouped[weeklyStageId].firstClear?.userId, 'u3');
+  assert.deepEqual(
+    weeklyGrouped[weeklyStageId].clears.map((c) => c.userId),
+    ['u3', 'u2', 'u1']
+  );
+
+  // mergeLocalPveStageClear on weekly mutator promotes a faster replay immediately
+  const afterWeeklyImproved = mergeLocalPveStageClear(weeklyGrouped, {
+    stageId: weeklyStageId,
+    userId: 'u1',
+    displayName: 'Renan Sousa',
+    rounds: 3,
+    clearedAt: '2026-12-29T16:40:00.000Z',
+  });
+  assert.equal(afterWeeklyImproved[weeklyStageId].firstClear?.userId, 'u1');
+  assert.equal(afterWeeklyImproved[weeklyStageId].firstClear?.rounds, 3);
+  assert.equal(
+    afterWeeklyImproved[weeklyStageId].firstClear?.clearedAt,
+    '2026-12-29T16:30:00.000Z'
+  );
+  assert.deepEqual(
+    afterWeeklyImproved[weeklyStageId].clears.map((c) => c.userId),
+    ['u1', 'u3', 'u2']
+  );
 });
 
 test('Test accounts (is_test_account): hydration, serial sanitization, Creator claim, and devUnlockAllCards', async () => {
